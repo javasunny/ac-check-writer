@@ -11,6 +11,7 @@ export interface CreateRegularCheckInput {
   payee_id: number | null;
   amount_cents: number;
   memo: string;
+  category?: string;
   print_mode: PrintMode;
   layout_key: LayoutKey;
 }
@@ -35,9 +36,9 @@ export async function createRegularCheck(
   const result = await db.execute(
     `INSERT INTO checks (
       payer_profile_id, bank_account_id, check_number, check_date,
-      payee_name, payee_id, amount_cents, amount_words, memo,
+      payee_name, payee_id, amount_cents, amount_words, memo, category,
       check_type, paycheck_id, print_mode, layout_key, status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'regular', NULL, $10, $11, 'printed')`,
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'regular', NULL, $11, $12, 'printed')`,
     [
       input.payer_profile_id,
       input.bank_account_id,
@@ -48,6 +49,7 @@ export async function createRegularCheck(
       input.amount_cents,
       words,
       input.memo.trim(),
+      (input.category ?? "").trim(),
       input.print_mode,
       input.layout_key,
     ]

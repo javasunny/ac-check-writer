@@ -1,5 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import { US_STATES } from "../utils/formatters";
+
+interface MenuPosition {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+  openUp: boolean;
+}
 
 interface StateSelectProps {
   value: string;
@@ -17,19 +33,66 @@ export function StateSelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(value);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [menuPos, setMenuPos] = useState<MenuPosition | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     if (!open) {
       setQuery(value);
+      setMenuPos(null);
     }
   }, [value, open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+
+    function updatePosition() {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const GAP = 4;
+      const MARGIN = 12;
+      const MAX_H = 220;
+      const spaceBelow = window.innerHeight - rect.bottom - GAP - MARGIN;
+      const spaceAbove = rect.top - GAP - MARGIN;
+      const openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
+      const width = Math.max(rect.width, 180);
+      const left = Math.max(
+        8,
+        Math.min(rect.left, window.innerWidth - width - 8)
+      );
+      const top = openUp ? rect.top - GAP : rect.bottom + GAP;
+      const maxHeight = Math.max(100, Math.min(MAX_H, openUp ? spaceAbove : spaceBelow));
+      setMenuPos({ top, left, width, maxHeight, openUp });
+    }
+
+    function handleScroll(e: Event) {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) {
+        return;
+      }
+      updatePosition();
+    }
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     function handleOutside(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     }
@@ -156,32 +219,46 @@ export function StateSelect({
         </svg>
       </button>
 
-      {open && (
-        <ul className="state-select-menu" role="listbox">
-          {filtered.length === 0 ? (
-            <li className="state-select-empty">No matching state</li>
-          ) : (
-            filtered.map((s, idx) => (
-              <li
-                key={s.code}
-                role="option"
-                aria-selected={value.toUpperCase() === s.code}
-                className={`state-select-option ${
-                  idx === highlightedIndex ? "highlighted" : ""
-                } ${value.toUpperCase() === s.code ? "selected" : ""}`}
-                onMouseEnter={() => setHighlightedIndex(idx)}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  selectState(s.code);
-                }}
-              >
-                <span className="state-code">{s.code}</span>
-                <span className="state-name">{s.name}</span>
-              </li>
-            ))
-          )}
-        </ul>
-      )}
+      {open &&
+        menuPos &&
+        createPortal(
+          <ul
+            ref={menuRef}
+            className={`state-select-menu${menuPos.openUp ? " open-up" : ""}`}
+            style={{
+              top: menuPos.top,
+              left: menuPos.left,
+              width: menuPos.width,
+              maxHeight: menuPos.maxHeight,
+            }}
+            role="listbox"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {filtered.length === 0 ? (
+              <li className="state-select-empty">No matching state</li>
+            ) : (
+              filtered.map((s, idx) => (
+                <li
+                  key={s.code}
+                  role="option"
+                  aria-selected={value.toUpperCase() === s.code}
+                  className={`state-select-option ${
+                    idx === highlightedIndex ? "highlighted" : ""
+                  } ${value.toUpperCase() === s.code ? "selected" : ""}`}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    selectState(s.code);
+                  }}
+                >
+                  <span className="state-code">{s.code}</span>
+                  <span className="state-name">{s.name}</span>
+                </li>
+              ))
+            )}
+          </ul>,
+          document.body
+        )}
     </div>
   );
 }

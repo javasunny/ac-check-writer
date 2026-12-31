@@ -30,7 +30,6 @@ import {
 } from "../pdf/layouts";
 import { isValidAbaRouting } from "../utils/abaChecksum";
 import { formatUsPhone, validateUsPhone } from "../utils/formatters";
-import { maskAccountNumber } from "../utils/masking";
 import { useEscapeKey } from "../utils/useEscapeKey";
 import { useModalAutoFocus } from "../utils/useModalAutoFocus";
 
@@ -139,7 +138,6 @@ export function SettingsPage({
   const profileModalRef = useRef<HTMLFormElement>(null);
   useModalAutoFocus(showProfileModal, profileModalRef);
   const [form, setForm] = useState<ProfileFormState>(emptyForm("company"));
-  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [showAccount, setShowAccount] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -220,7 +218,6 @@ export function SettingsPage({
 
   useEffect(() => {
     if (!activeProfile) {
-      setBankAccounts([]);
       setForm(emptyForm("company"));
       return;
     }
@@ -234,7 +231,6 @@ export function SettingsPage({
     let defaultBank: BankAccount | undefined;
     const db = await getDb();
     const accounts = await listBankAccounts(db, profile.id);
-    setBankAccounts(accounts);
     defaultBank = accounts[0];
 
     setForm({
@@ -269,7 +265,6 @@ export function SettingsPage({
   function startNewProfile(type: PayerProfileType) {
     setError(null);
     setShowAccount(true);
-    setBankAccounts([]);
     setForm(emptyForm(type));
     setShowProfileModal(true);
   }
@@ -932,12 +927,6 @@ export function SettingsPage({
 
               <hr className="divider" />
               <h3>Bank Account</h3>
-              {bankAccounts.length > 0 && !showAccount && (
-                <p className="muted small">
-                  Stored account number:{" "}
-                  <code>{maskAccountNumber(form.account_number)}</code>
-                </p>
-              )}
 
               <div className="form-grid-12">
                 <label className="field col-5">
@@ -988,7 +977,7 @@ export function SettingsPage({
 
                 <label className="field col-5">
                   <span>Account Number *</span>
-                  <div className="input-with-btn">
+                  <div className="input-with-icon">
                     <input
                       type={showAccount ? "text" : "password"}
                       value={form.account_number}
@@ -999,10 +988,48 @@ export function SettingsPage({
                     />
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="input-icon-btn"
+                      aria-label={
+                        showAccount ? "Hide account number" : "Show account number"
+                      }
+                      title={
+                        showAccount ? "Hide account number" : "Show account number"
+                      }
                       onClick={() => setShowAccount((v) => !v)}
                     >
-                      {showAccount ? "Hide" : "Show"}
+                      {showAccount ? (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
+                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
+                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
+                          <path d="M3 3l18 18" />
+                        </svg>
+                      ) : (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M2.5 12C3.887 8.62 7.582 6 12 6s8.113 2.62 9.5 6c-1.387 3.38-5.082 6-9.5 6s-8.113-2.62-9.5-6Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      )}
                     </button>
                   </div>
                 </label>

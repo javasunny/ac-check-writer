@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { computePaycheck } from "../payroll/computePaycheck";
 import { parseChecksCsv } from "../utils/csvImport";
 import { createMemorySqliteDb } from "./browserSqlite";
+import { createRegularCheck } from "./checks";
 import { importChecksFromCsvRows } from "./csvImportDb";
 import {
   createEmployee,
@@ -11,7 +12,7 @@ import {
   saveYtdOpeningBalance,
   updateEmployee,
 } from "./employees";
-import { listPayees } from "./payees";
+import { createPayee, listPayees } from "./payees";
 import {
   finalizePayRun,
   getEmployeeYtdSummary,
@@ -19,8 +20,16 @@ import {
 } from "./payroll";
 import { listDeductionTypes, listEarningTypes } from "./payrollTemplates";
 import { createPayerProfile, listBankAccounts } from "./profiles";
-import { listChecks, setCheckCleared, voidCheck } from "./register";
-import { getQuarterlyTaxSummaryReport } from "./reports";
+import {
+  listChecks,
+  setCheckCleared,
+  setChecksClearedBatch,
+  voidCheck,
+} from "./register";
+import {
+  get1099NecSummaryReport,
+  getQuarterlyTaxSummaryReport,
+} from "./reports";
 
 const initialSql = [
   readFileSync(
@@ -33,6 +42,10 @@ const initialSql = [
   ),
   readFileSync(
     resolve(process.cwd(), "src-tauri/migrations/0003_check_pro_fields.sql"),
+    "utf-8"
+  ),
+  readFileSync(
+    resolve(process.cwd(), "src-tauri/migrations/0004_categories_and_1099.sql"),
     "utf-8"
   ),
 ].join("\n");
@@ -256,5 +269,55 @@ describe("end-to-end SQLite integration", () => {
 
     const payees = await listPayees(db, profileId);
     expect(payees.length).toBe(import1.addedPayeesCount);
+
+    // 6. Verify 1099-NEC contractor tracking + expense category + batch Mark Cleared
+    const contractorId = await createPayee(db, profileId, {
+      name: "Bob Contractor LLC",
+      address_line1: "500 Oak St",
+      address_line2: "",
+      city: "Chicago",
+      state: "IL",
+      zip: "60602",
+      default_memo: "Consulting",
+      tax_id: "12-3456789",
+      is_1099_eligible: 1,
+      default_category: "Contractor / Subcontractor",
+    });
+    const c1 = await createRegularCheck(db, {
+      payer_profile_id: profileId,
+      bank_account_id: bankId,
+      check_number: "4001",
+      check_date: "2026-08-15",
+      payee_name: "Bob Contractor LLC",
+      payee_id: contractorId,
+      amount_cents: 40000,
+      memo: "Phase 1",
+      category: "Contractor / Subcontractor",
+      print_mode: "blank",
+      layout_key: "check-top",
+    });
+    const c2 = await createRegularCheck(db, {
+      payer_profile_id: profileId,
+      bank_account_id: bankId,
+      check_number: "4002",
+      check_date: "2026-09-15",
+      payee_name: "Bob Contractor LLC",
+      payee_id: contractorId,
+      amount_cents: 35000,
+      memo: "Phase 2",
+      category: "Contractor / Subcontractor",
+      print_mode: "blank",
+      layout_key: "check-top",
+    });
+
+    const clearedCount = await setChecksClearedBatch(db, [c1, c2], true);
+    expect(clearedCount).toBe(2);
+
+    const necRows = await get1099NecSummaryReport(db, profileId, 2026);
+    expect(necRows).toHaveLength(1);
+    expect(necRows[0].payee_name).toBe("Bob Contractor LLC");
+    expect(necRows[0].tax_id).toBe("12-3456789");
+    expect(necRows[0].total_cents).toBe(75000);
+    expect(necRows[0].meets_threshold).toBe(true);
   });
 });

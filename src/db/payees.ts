@@ -9,6 +9,9 @@ export interface PayeeInput {
   state: string;
   zip: string;
   default_memo: string;
+  tax_id?: string;
+  is_1099_eligible?: 0 | 1;
+  default_category?: string;
 }
 
 export async function listPayees(
@@ -40,8 +43,9 @@ export async function createPayee(
 ): Promise<number> {
   const result = await db.execute(
     `INSERT INTO payees (
-      payer_profile_id, name, address_line1, address_line2, city, state, zip, default_memo
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      payer_profile_id, name, address_line1, address_line2, city, state, zip,
+      default_memo, tax_id, is_1099_eligible, default_category
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       payerProfileId,
       input.name.trim(),
@@ -51,6 +55,9 @@ export async function createPayee(
       input.state.trim(),
       input.zip.trim(),
       input.default_memo.trim(),
+      (input.tax_id ?? "").trim(),
+      input.is_1099_eligible ?? 0,
+      (input.default_category ?? "").trim(),
     ]
   );
   return Number(result.lastInsertId);
@@ -69,8 +76,11 @@ export async function updatePayee(
          city = $4,
          state = $5,
          zip = $6,
-         default_memo = $7
-     WHERE id = $8`,
+         default_memo = $7,
+         tax_id = $8,
+         is_1099_eligible = $9,
+         default_category = $10
+     WHERE id = $11`,
     [
       input.name.trim(),
       input.address_line1.trim(),
@@ -79,6 +89,9 @@ export async function updatePayee(
       input.state.trim(),
       input.zip.trim(),
       input.default_memo.trim(),
+      (input.tax_id ?? "").trim(),
+      input.is_1099_eligible ?? 0,
+      (input.default_category ?? "").trim(),
       id,
     ]
   );

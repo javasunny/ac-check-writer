@@ -1,6 +1,6 @@
 [package]
 name = "ac-check-writer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local desktop check writing and simple payroll application"
 authors = ["AC Check Writer"]
 edition = "2021"

@@ -729,7 +729,7 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
                 </label>
                 <label className="field col-4">
                   <span>SSN</span>
-                  <div className="input-with-btn">
+                  <div className="input-with-icon">
                     <input
                       type={showSsn ? "text" : "password"}
                       inputMode="numeric"
@@ -742,10 +742,44 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
                     />
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="input-icon-btn"
+                      aria-label={showSsn ? "Hide SSN" : "Show SSN"}
+                      title={showSsn ? "Hide SSN" : "Show SSN"}
                       onClick={() => setShowSsn((v) => !v)}
                     >
-                      {showSsn ? "Hide" : "Show"}
+                      {showSsn ? (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
+                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
+                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
+                          <path d="M3 3l18 18" />
+                        </svg>
+                      ) : (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M2.5 12C3.887 8.62 7.582 6 12 6s8.113 2.62 9.5 6c-1.387 3.38-5.082 6-9.5 6s-8.113-2.62-9.5-6Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      )}
                     </button>
                   </div>
                   {ssnStatus && (

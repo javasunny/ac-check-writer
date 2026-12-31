@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
 import { PayeeCombobox } from "../components/PayeeCombobox";
@@ -32,7 +32,11 @@ import {
   formatCurrency,
   parseDollarsToCents,
 } from "../utils/amountToWords";
-import { formatCurrencyInput, formatUsPhone } from "../utils/formatters";
+import {
+  EXPENSE_CATEGORIES,
+  formatCurrencyInput,
+  formatUsPhone,
+} from "../utils/formatters";
 import { loadSignatureImage } from "../utils/signatureFile";
 
 export interface DuplicateCheckDraft {
@@ -41,6 +45,7 @@ export interface DuplicateCheckDraft {
   payeeName: string;
   amountCents: number;
   memo: string;
+  category?: string;
   layoutKey: LayoutKey;
   printMode: PrintMode;
 }
@@ -49,6 +54,7 @@ interface WriteCheckPageProps {
   activeProfile: PayerProfile;
   initialDraft?: DuplicateCheckDraft | null;
   onDraftConsumed?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface QueuedCheck extends CheckRenderItem {
@@ -68,6 +74,7 @@ export function WriteCheckPage({
   activeProfile,
   initialDraft = null,
   onDraftConsumed,
+  onDirtyChange,
 }: WriteCheckPageProps) {
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [selectedBankId, setSelectedBankId] = useState<number | null>(null);
@@ -83,9 +90,11 @@ export function WriteCheckPage({
   const [printPayeeAddress, setPrintPayeeAddress] = useState(true);
   const [amountInput, setAmountInput] = useState("");
   const [memo, setMemo] = useState("");
+  const [category, setCategory] = useState("");
   const [printMode, setPrintMode] = useState<PrintMode>("blank");
   const [layoutKey, setLayoutKey] = useState<LayoutKey>(activeProfile.default_layout);
   const [queue, setQueue] = useState<QueuedCheck[]>([]);
+  const memoInputRef = useRef<HTMLInputElement>(null);
 
   const [previewPdf, setPreviewPdf] = useState<{
     title: string;
@@ -150,6 +159,7 @@ export function WriteCheckPage({
     setPayeeName(initialDraft.payeeName);
     setAmountInput(formatCurrency(initialDraft.amountCents).replace(/^\$/, ""));
     setMemo(initialDraft.memo);
+    setCategory(initialDraft.category ?? "");
     setLayoutKey(
       availableLayouts.some((l) => l.key === initialDraft.layoutKey)
         ? initialDraft.layoutKey
@@ -180,11 +190,30 @@ export function WriteCheckPage({
     };
   }, [activeProfile.id, checkNumber]);
 
+  const isDirty =
+    payeeName.trim().length > 0 ||
+    amountInput.trim().length > 0 ||
+    memo.trim().length > 0 ||
+    queue.length > 0;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
   function handleSelectPayee(found: Payee) {
     setPayeeId(found.id);
     setPayeeName(found.name);
     if (!memo && found.default_memo) {
       setMemo(found.default_memo);
+    }
+    if (!category && found.default_category) {
+      setCategory(found.default_category);
     }
     setSaveToPayees(false);
   }
@@ -195,6 +224,7 @@ export function WriteCheckPage({
     setPayeeName(c.payee_name);
     setAmountInput(formatCurrency(c.amount_cents).replace(/^\$/, ""));
     setMemo(c.memo);
+    setCategory(c.category ?? "");
     setLayoutKey(
       availableLayouts.some((l) => l.key === c.layout_key)
         ? c.layout_key
@@ -375,6 +405,7 @@ export function WriteCheckPage({
           payee_id: resolvedPayeeId,
           amount_cents: item.amountCents,
           memo: item.memo ?? "",
+          category,
           print_mode: printMode,
           layout_key: layoutKey,
         });
@@ -399,6 +430,7 @@ export function WriteCheckPage({
       setSaveToPayees(false);
       setAmountInput("");
       setMemo("");
+      setCategory("");
       toast.success(
         items.length === 1
           ? `Saved check #${items[0].checkNumber} and ready to print.`
@@ -479,6 +511,21 @@ export function WriteCheckPage({
               {availableLayouts.map((l) => (
                 <option key={l.key} value={l.key}>
                   {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="field">
+            <span>Category</span>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">Uncategorized</option>
+              {EXPENSE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
                 </option>
               ))}
             </select>
@@ -576,6 +623,12 @@ export function WriteCheckPage({
                       setAmountInput(formatCurrency(parsedCents).replace(/^\$/, ""));
                     }
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      memoInputRef.current?.focus();
+                    }
+                  }}
                   placeholder="0.00"
                   required
                 />
@@ -584,11 +637,16 @@ export function WriteCheckPage({
           </div>
 
           <div className="check-words-row">
-            <span className={`check-words-text${wordsPreview ? "" : " placeholder"}`}>
-              {wordsPreview
-                ? `${wordsPreview} ***`
-                : "Enter an amount to preview written wording"}
-            </span>
+            {wordsPreview ? (
+              <>
+                <span className="check-words-text">{wordsPreview}</span>
+                <span className="check-words-stars" aria-hidden="true" />
+              </>
+            ) : (
+              <span className="check-words-text placeholder">
+                Enter an amount to preview written wording
+              </span>
+            )}
             <span className="check-label">Dollars</span>
           </div>
 
@@ -604,11 +662,18 @@ export function WriteCheckPage({
             <div className="check-memo-wrap">
               <span className="check-label">Memo</span>
               <input
+                ref={memoInputRef}
                 type="text"
                 className="check-memo-input"
                 aria-label="Memo"
                 value={memo}
                 onChange={(e) => setMemo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handlePreviewOnly();
+                  }
+                }}
                 placeholder="Invoice #, rent period, account #, etc."
               />
             </div>

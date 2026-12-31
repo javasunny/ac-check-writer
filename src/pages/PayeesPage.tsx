@@ -10,6 +10,13 @@ import {
   type PayeeInput,
 } from "../db/payees";
 import type { Payee, PayerProfile } from "../db/types";
+import {
+  detectTaxIdKind,
+  EXPENSE_CATEGORIES,
+  formatEin,
+  formatSsn,
+  validateTaxId,
+} from "../utils/formatters";
 import { useEscapeKey } from "../utils/useEscapeKey";
 import { useModalAutoFocus } from "../utils/useModalAutoFocus";
 
@@ -25,6 +32,9 @@ const EMPTY_PAYEE: PayeeInput = {
   state: "",
   zip: "",
   default_memo: "",
+  tax_id: "",
+  is_1099_eligible: 0,
+  default_category: "",
 };
 
 export function PayeesPage({ activeProfile }: PayeesPageProps) {
@@ -34,6 +44,7 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<PayeeInput>(EMPTY_PAYEE);
+  const [taxIdKind, setTaxIdKind] = useState<"ein" | "ssn">("ein");
   const [error, setError] = useState<string | null>(null);
   const modalRef = useRef<HTMLFormElement>(null);
 
@@ -50,18 +61,22 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
     setShowFormModal(false);
     setEditingId(null);
     setForm(EMPTY_PAYEE);
+    setTaxIdKind("ein");
   }, [activeProfile.id]);
 
   function openNewModal() {
     setError(null);
     setEditingId(null);
     setForm(EMPTY_PAYEE);
+    setTaxIdKind("ein");
     setShowFormModal(true);
   }
 
   function startEdit(payee: Payee) {
     setError(null);
     setEditingId(payee.id);
+    const taxId = payee.tax_id ?? "";
+    setTaxIdKind(detectTaxIdKind(taxId));
     setForm({
       name: payee.name,
       address_line1: payee.address_line1,
@@ -70,6 +85,9 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
       state: payee.state,
       zip: payee.zip,
       default_memo: payee.default_memo,
+      tax_id: taxId,
+      is_1099_eligible: payee.is_1099_eligible ?? 0,
+      default_category: payee.default_category ?? "",
     });
     setShowFormModal(true);
   }
@@ -78,16 +96,34 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
     setShowFormModal(false);
     setEditingId(null);
     setForm(EMPTY_PAYEE);
+    setTaxIdKind("ein");
     setError(null);
   }
 
   useEscapeKey(showFormModal, closeModal);
+
+  function switchTaxIdKind(nextKind: "ein" | "ssn") {
+    setTaxIdKind(nextKind);
+    const current = form.tax_id ?? "";
+    if (!current.trim()) return;
+    setForm({
+      ...form,
+      tax_id: nextKind === "ein" ? formatEin(current) : formatSsn(current),
+    });
+  }
+
+  const taxIdStatus = validateTaxId(form.tax_id ?? "", taxIdKind);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     if (!form.name.trim()) {
       setError("Payee name is required.");
+      return;
+    }
+    const taxCheck = validateTaxId(form.tax_id ?? "", taxIdKind);
+    if (!taxCheck.valid) {
+      setError(taxCheck.message ?? "Invalid Tax ID.");
       return;
     }
     try {
@@ -179,6 +215,7 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
               <thead>
                 <tr>
                   <th>Name</th>
+                  <th>Category</th>
                   <th>Address</th>
                   <th>Default Memo</th>
                   <th>Actions</th>
@@ -188,8 +225,14 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
                 {payees.map((p) => (
                   <tr key={p.id}>
                     <td>
-                      <strong>{p.name}</strong>
+                      <strong>{p.name}</strong>{" "}
+                      {p.is_1099_eligible === 1 && (
+                        <span className="pill pill-company" style={{ marginLeft: 4 }}>
+                          1099
+                        </span>
+                      )}
                     </td>
+                    <td>{p.default_category || "—"}</td>
                     <td>
                       {[p.address_line1, p.city, p.state, p.zip]
                         .filter(Boolean)
@@ -319,6 +362,93 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
                     onChange={(e) => setForm({ ...form, zip: e.target.value })}
                   />
                 </label>
+
+                <label className="field col-4">
+                  <span>Default Category</span>
+                  <select
+                    value={form.default_category ?? ""}
+                    onChange={(e) =>
+                      setForm({ ...form, default_category: e.target.value })
+                    }
+                  >
+                    <option value="">Uncategorized</option>
+                    {EXPENSE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="field col-4">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                    }}
+                  >
+                    <span>Tax ID</span>
+                    <div className="unit-toggle" role="group" aria-label="Tax ID format">
+                      <button
+                        type="button"
+                        className={`unit-btn${taxIdKind === "ein" ? " active" : ""}`}
+                        onClick={() => switchTaxIdKind("ein")}
+                      >
+                        EIN
+                      </button>
+                      <button
+                        type="button"
+                        className={`unit-btn${taxIdKind === "ssn" ? " active" : ""}`}
+                        onClick={() => switchTaxIdKind("ssn")}
+                      >
+                        SSN
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={taxIdKind === "ein" ? 10 : 11}
+                    value={form.tax_id ?? ""}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        tax_id:
+                          taxIdKind === "ein"
+                            ? formatEin(e.target.value)
+                            : formatSsn(e.target.value),
+                      })
+                    }
+                    placeholder={
+                      taxIdKind === "ein" ? "12-3456789" : "123-45-6789"
+                    }
+                  />
+                  {(form.tax_id ?? "").trim() ? (
+                    <small className={taxIdStatus.valid ? "text-ok" : "text-error"}>
+                      {taxIdStatus.message}
+                    </small>
+                  ) : (
+                    form.is_1099_eligible === 1 && (
+                      <small className="muted small">Recommended for 1099-NEC</small>
+                    )
+                  )}
+                </div>
+                <div className="col-4 field-action-row" style={{ paddingBottom: 8 }}>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={form.is_1099_eligible === 1}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          is_1099_eligible: e.target.checked ? 1 : 0,
+                        })
+                      }
+                    />
+                    <span>1099-NEC Eligible</span>
+                  </label>
+                </div>
               </div>
             </div>
 

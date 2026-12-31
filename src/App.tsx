@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ComponentType } from "react";
+import { useFeedback } from "./components/FeedbackProvider";
 import {
   AppLogo,
-  IconDashboard,
   IconEmployees,
   IconPayees,
   IconPayroll,
@@ -15,7 +15,6 @@ import { runAutoBackupOnStartup } from "./db/backup";
 import { getDb, isTauriRuntime } from "./db/client";
 import { listPayerProfiles } from "./db/profiles";
 import type { PayerProfile } from "./db/types";
-import { DashboardPage } from "./pages/DashboardPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
 import { PayeesPage } from "./pages/PayeesPage";
 import { PayrollPage } from "./pages/PayrollPage";
@@ -25,7 +24,6 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { WriteCheckPage, type DuplicateCheckDraft } from "./pages/WriteCheckPage";
 
 type NavKey =
-  | "dashboard"
   | "write-check"
   | "register"
   | "payees"
@@ -42,7 +40,6 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { key: "dashboard", label: "Dashboard", icon: IconDashboard },
   { key: "write-check", label: "Write Check", icon: IconWriteCheck },
   { key: "register", label: "Check Register", icon: IconRegister },
   { key: "payees", label: "Payees", icon: IconPayees },
@@ -53,12 +50,48 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function App() {
-  const [activeNav, setActiveNav] = useState<NavKey>("dashboard");
+  const { confirm } = useFeedback();
+  const [activeNav, setActiveNav] = useState<NavKey>("write-check");
   const [profiles, setProfiles] = useState<PayerProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [duplicateDraft, setDuplicateDraft] = useState<DuplicateCheckDraft | null>(null);
+  const [hasUnsavedWriteCheck, setHasUnsavedWriteCheck] = useState(false);
+
+  const confirmLeaveWriteCheck = useCallback(async (): Promise<boolean> => {
+    if (activeNav !== "write-check" || !hasUnsavedWriteCheck) {
+      return true;
+    }
+    return confirm({
+      title: "Unsaved Check Draft",
+      message:
+        "You have an unsaved check in progress. Switching away will discard what you entered.",
+      confirmLabel: "Discard & Continue",
+      cancelLabel: "Stay",
+      danger: true,
+    });
+  }, [activeNav, hasUnsavedWriteCheck, confirm]);
+
+  const handleNavigate = useCallback(
+    async (nextNav: NavKey) => {
+      if (nextNav === activeNav) return;
+      const ok = await confirmLeaveWriteCheck();
+      if (!ok) return;
+      setActiveNav(nextNav);
+    },
+    [activeNav, confirmLeaveWriteCheck]
+  );
+
+  const handleSwitchProfile = useCallback(
+    async (nextProfileId: number) => {
+      if (nextProfileId === activeProfileId) return;
+      const ok = await confirmLeaveWriteCheck();
+      if (!ok) return;
+      setActiveProfileId(nextProfileId);
+    },
+    [activeProfileId, confirmLeaveWriteCheck]
+  );
 
   const loadProfiles = useCallback(async (selectProfileId?: number) => {
     try {
@@ -113,7 +146,7 @@ export function App() {
       activeProfile?.type === "personal" &&
       (activeNav === "employees" || activeNav === "payroll")
     ) {
-      setActiveNav("dashboard");
+      setActiveNav("write-check");
     }
   }, [activeProfile?.type, activeNav]);
 
@@ -123,15 +156,15 @@ export function App() {
       const key = e.key.toLowerCase();
       if (key === "n") {
         e.preventDefault();
-        setActiveNav("write-check");
+        void handleNavigate("write-check");
       } else if (e.key === ",") {
         e.preventDefault();
-        setActiveNav("settings");
+        void handleNavigate("settings");
       }
     }
     window.addEventListener("keydown", handleGlobalShortcut);
     return () => window.removeEventListener("keydown", handleGlobalShortcut);
-  }, []);
+  }, [handleNavigate]);
 
   function renderMainContent() {
     if (loading) {
@@ -183,19 +216,13 @@ export function App() {
     }
 
     switch (activeNav) {
-      case "dashboard":
-        return (
-          <DashboardPage
-            activeProfile={activeProfile}
-            onNavigate={setActiveNav}
-          />
-        );
       case "write-check":
         return (
           <WriteCheckPage
             activeProfile={activeProfile}
             initialDraft={duplicateDraft}
             onDraftConsumed={() => setDuplicateDraft(null)}
+            onDirtyChange={setHasUnsavedWriteCheck}
           />
         );
       case "payees":
@@ -245,7 +272,7 @@ export function App() {
               className="profile-select"
               aria-label="Switch active payer profile"
               value={activeProfile?.id ?? ""}
-              onChange={(e) => setActiveProfileId(Number(e.target.value))}
+              onChange={(e) => void handleSwitchProfile(Number(e.target.value))}
             >
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -267,7 +294,7 @@ export function App() {
                   key={item.key}
                   type="button"
                   className={`nav-item ${activeNav === item.key ? "active" : ""}`}
-                  onClick={() => setActiveNav(item.key)}
+                  onClick={() => void handleNavigate(item.key)}
                 >
                   <span className="nav-item-main">
                     <Icon className="nav-icon" />

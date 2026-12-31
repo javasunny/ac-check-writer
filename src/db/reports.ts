@@ -220,3 +220,71 @@ export async function getCheckRegisterReport(
     params
   );
 }
+
+export const IRS_1099_NEC_THRESHOLD_CENTS = 60_000; // $600.00
+
+export interface Vendor1099SummaryRow {
+  payee_id: number;
+  payee_name: string;
+  tax_id: string;
+  address: string;
+  check_count: number;
+  total_cents: number;
+  meets_threshold: boolean;
+}
+
+export async function get1099NecSummaryReport(
+  db: SqlDb,
+  payerProfileId: number,
+  taxYear: number
+): Promise<Vendor1099SummaryRow[]> {
+  const yearStart = `${taxYear}-01-01`;
+  const yearEnd = `${taxYear}-12-31`;
+
+  const rawRows = await db.select<
+    {
+      payee_id: number;
+      payee_name: string;
+      tax_id: string;
+      address_line1: string;
+      city: string;
+      state: string;
+      zip: string;
+      check_count: number;
+      total_cents: number;
+    }[]
+  >(
+    `SELECT p.id AS payee_id,
+            p.name AS payee_name,
+            p.tax_id,
+            p.address_line1,
+            p.city,
+            p.state,
+            p.zip,
+            COUNT(c.id) AS check_count,
+            COALESCE(SUM(c.amount_cents), 0) AS total_cents
+     FROM payees p
+     JOIN checks c ON c.payee_id = p.id
+     WHERE p.payer_profile_id = $1
+       AND p.is_1099_eligible = 1
+       AND c.check_type = 'regular'
+       AND c.status != 'voided'
+       AND c.check_date >= $2
+       AND c.check_date <= $3
+     GROUP BY p.id
+     ORDER BY total_cents DESC, p.name COLLATE NOCASE ASC`,
+    [payerProfileId, yearStart, yearEnd]
+  );
+
+  return rawRows.map((r) => ({
+    payee_id: r.payee_id,
+    payee_name: r.payee_name,
+    tax_id: r.tax_id,
+    address: [r.address_line1, r.city, [r.state, r.zip].filter(Boolean).join(" ")]
+      .filter(Boolean)
+      .join(", "),
+    check_count: Number(r.check_count),
+    total_cents: Number(r.total_cents),
+    meets_threshold: Number(r.total_cents) >= IRS_1099_NEC_THRESHOLD_CENTS,
+  }));
+}

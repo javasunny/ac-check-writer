@@ -10,7 +10,12 @@ import type { ImportChecksSummary } from "../db/csvImportDb";
 import { listPayees } from "../db/payees";
 import { getPayrollCheckRenderData } from "../db/payroll";
 import { listBankAccounts } from "../db/profiles";
-import { listChecks, setCheckCleared, voidCheck } from "../db/register";
+import {
+  listChecks,
+  setCheckCleared,
+  setChecksClearedBatch,
+  voidCheck,
+} from "../db/register";
 import type {
   BankAccount,
   CheckRecord,
@@ -470,6 +475,23 @@ export function RegisterPage({
     }
   }
 
+  async function handleBatchMarkCleared() {
+    const clearableIds = checks
+      .filter((c) => selectedIds.has(c.id) && c.status === "printed")
+      .map((c) => c.id);
+    if (clearableIds.length === 0) return;
+    setError(null);
+    try {
+      const db = await getDb();
+      const updated = await setChecksClearedBatch(db, clearableIds, true);
+      toast.success(`Marked ${updated} check(s) as cleared.`);
+      setSelectedIds(new Set());
+      await reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function openVoidModal(check: CheckRecord) {
     const bank = bankAccounts.find((b) => b.id === check.bank_account_id) ?? bankAccounts[0];
     setVoidTarget(check);
@@ -599,32 +621,46 @@ export function RegisterPage({
           )}
         </div>
 
-        {selectedIds.size > 0 && (
-          <div className="batch-bar">
-            <span>
-              <strong>{selectedIds.size}</strong> check(s) selected
-            </span>
-            <div className="button-group">
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={printingBatch}
-                onClick={() => void handleBatchPrint()}
-              >
-                {printingBatch
-                  ? "Preparing..."
-                  : `Print Selected (${selectedIds.size})`}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => setSelectedIds(new Set())}
-              >
-                Clear
-              </button>
+        {selectedIds.size > 0 && (() => {
+          const clearableCount = checks.filter(
+            (c) => selectedIds.has(c.id) && c.status === "printed"
+          ).length;
+          return (
+            <div className="batch-bar">
+              <span>
+                <strong>{selectedIds.size}</strong> check(s) selected
+              </span>
+              <div className="button-group">
+                {clearableCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleBatchMarkCleared()}
+                  >
+                    Mark Cleared ({clearableCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={printingBatch}
+                  onClick={() => void handleBatchPrint()}
+                >
+                  {printingBatch
+                    ? "Preparing..."
+                    : `Print Selected (${selectedIds.size})`}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  Clear
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {sortedChecks.length === 0 ? (
           <p className="muted">No checks match the current filters.</p>
@@ -717,6 +753,7 @@ export function RegisterPage({
                             payeeName: c.payee_name,
                             amountCents: c.amount_cents,
                             memo: c.memo,
+                            category: c.category,
                             layoutKey: c.layout_key,
                             printMode: c.print_mode,
                           }),
@@ -970,6 +1007,10 @@ export function RegisterPage({
                     <span className="detail-label">Memo</span>
                     <span className="detail-value">{detailCheck.memo || "—"}</span>
                   </div>
+                  <div className="detail-item">
+                    <span className="detail-label">Category</span>
+                    <span className="detail-value">{detailCheck.category || "Uncategorized"}</span>
+                  </div>
                   <div className="detail-item full">
                     <span className="detail-label">Bank Account</span>
                     <span className="detail-value">
@@ -1059,6 +1100,7 @@ export function RegisterPage({
                         payeeName: target.payee_name,
                         amountCents: target.amount_cents,
                         memo: target.memo,
+                        category: target.category,
                         layoutKey: target.layout_key,
                         printMode: target.print_mode,
                       });

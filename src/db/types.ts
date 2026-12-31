@@ -59,6 +59,9 @@ export interface Payee {
   state: string;
   zip: string;
   default_memo: string;
+  tax_id: string;
+  is_1099_eligible: 0 | 1;
+  default_category: string;
   created_at: string;
 }
 
@@ -73,6 +76,7 @@ export interface CheckRecord {
   amount_cents: number;
   amount_words: string;
   memo: string;
+  category: string;
   check_type: CheckType;
   paycheck_id: number | null;
   print_mode: PrintMode;

@@ -4,6 +4,7 @@ import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
 import { getDb } from "../db/client";
 import {
+  get1099NecSummaryReport,
   getCheckRegisterReport,
   getEmployeeAnnualSummaryReport,
   getPayrollRegisterReport,
@@ -12,6 +13,7 @@ import {
   type PayrollRegisterRow,
   type QuarterFilter,
   type QuarterlyTaxSummaryResult,
+  type Vendor1099SummaryRow,
 } from "../db/reports";
 import type { CheckRecord, CheckStatus, PayerProfile } from "../db/types";
 import { renderReportPdf, type ReportTableColumn } from "../pdf/reportRenderer";
@@ -23,7 +25,12 @@ interface ReportsPageProps {
   activeProfile: PayerProfile;
 }
 
-type ReportTab = "payroll-register" | "employee-annual" | "quarterly-tax" | "check-register";
+type ReportTab =
+  | "payroll-register"
+  | "employee-annual"
+  | "quarterly-tax"
+  | "vendor-1099"
+  | "check-register";
 
 export function ReportsPage({ activeProfile }: ReportsPageProps) {
   const [tab, setTab] = useState<ReportTab>(
@@ -43,6 +50,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     taxes: [],
   });
   const [checkRows, setCheckRows] = useState<CheckRecord[]>([]);
+  const [vendor1099Rows, setVendor1099Rows] = useState<Vendor1099SummaryRow[]>([]);
 
   const { toast } = useFeedback();
   const [pdfPreview, setPdfPreview] = useState<{
@@ -70,6 +78,10 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     } else if (tab === "quarterly-tax") {
       setQuarterlyData(
         await getQuarterlyTaxSummaryReport(db, activeProfile.id, taxYear, quarter)
+      );
+    } else if (tab === "vendor-1099") {
+      setVendor1099Rows(
+        await get1099NecSummaryReport(db, activeProfile.id, taxYear)
       );
     } else {
       setCheckRows(
@@ -179,6 +191,33 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
       };
     }
 
+    if (tab === "vendor-1099") {
+      const total = vendor1099Rows.reduce((s, r) => s + r.total_cents, 0);
+      const reportable = vendor1099Rows.filter((r) => r.meets_threshold).length;
+      return {
+        title: `1099-NEC Vendor Summary (${taxYear}) — ${activeProfile.name}`,
+        fileBase: `1099-nec-summary-${taxYear}`,
+        headers: ["Payee", "Tax ID", "Address", "Checks", "Total Paid", "1099 Status"],
+        columns: [
+          { header: "Payee", width: 160 },
+          { header: "Tax ID", width: 95 },
+          { header: "Address", width: 195 },
+          { header: "Checks", width: 55, align: "right" },
+          { header: "Total Paid", width: 95, align: "right" },
+          { header: "1099 Status", width: 120 },
+        ],
+        rows: vendor1099Rows.map((r) => [
+          r.payee_name,
+          r.tax_id || "—",
+          r.address || "—",
+          String(r.check_count),
+          formatCurrency(r.total_cents),
+          r.meets_threshold ? "Filing Required (>= $600)" : "Under $600",
+        ]),
+        footer: `1099 Vendors: ${vendor1099Rows.length} (${reportable} >= $600)   |   Total Paid: ${formatCurrency(total)}`,
+      };
+    }
+
     const total = checkRows
       .filter((c) => c.status !== "voided")
       .reduce((s, c) => s + c.amount_cents, 0);
@@ -280,6 +319,13 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
               >
                 Quarterly Tax Summary
               </button>
+              <button
+                type="button"
+                className={`tab-btn ${tab === "vendor-1099" ? "active" : ""}`}
+                onClick={() => setTab("vendor-1099")}
+              >
+                1099-NEC Summary
+              </button>
             </>
           )}
           <button
@@ -312,6 +358,54 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
               </label>
             </>
           )}
+          {tab === "vendor-1099" && (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Payee</th>
+                  <th>Tax ID</th>
+                  <th>Address</th>
+                  <th className="num-col">Checks</th>
+                  <th className="num-col">Total Paid</th>
+                  <th>1099 Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vendor1099Rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      No 1099-eligible vendor payments found for {taxYear}. Mark
+                      contractors as 1099-NEC Eligible in Payees.
+                    </td>
+                  </tr>
+                ) : (
+                  vendor1099Rows.map((r) => (
+                    <tr key={r.payee_id}>
+                      <td>
+                        <strong>{r.payee_name}</strong>
+                      </td>
+                      <td className="mono-num">{r.tax_id || "—"}</td>
+                      <td>{r.address || "—"}</td>
+                      <td className="num-col">{r.check_count}</td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(r.total_cents)}</strong>
+                      </td>
+                      <td>
+                        <span
+                          className={`status-pill ${
+                            r.meets_threshold ? "status-voided" : "status-printed"
+                          }`}
+                        >
+                          {r.meets_threshold ? "≥ $600 Required" : "Under $600"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
           {tab === "check-register" && (
             <select
               value={statusFilter}
@@ -323,7 +417,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
               <option value="voided">Voided</option>
             </select>
           )}
-          {(tab === "employee-annual" || tab === "quarterly-tax") && (
+          {(tab === "employee-annual" || tab === "quarterly-tax" || tab === "vendor-1099") && (
             <label className="inline-label">
               Tax Year:{" "}
               <input
@@ -470,6 +564,54 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
                 </tbody>
               </table>
             </div>
+          )}
+
+          {tab === "vendor-1099" && (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Payee</th>
+                  <th>Tax ID</th>
+                  <th>Address</th>
+                  <th className="num-col">Checks</th>
+                  <th className="num-col">Total Paid</th>
+                  <th>1099 Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vendor1099Rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="muted">
+                      No 1099-eligible vendor payments found for {taxYear}. Mark
+                      contractors as 1099-NEC Eligible in Payees.
+                    </td>
+                  </tr>
+                ) : (
+                  vendor1099Rows.map((r) => (
+                    <tr key={r.payee_id}>
+                      <td>
+                        <strong>{r.payee_name}</strong>
+                      </td>
+                      <td className="mono-num">{r.tax_id || "—"}</td>
+                      <td>{r.address || "—"}</td>
+                      <td className="num-col">{r.check_count}</td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(r.total_cents)}</strong>
+                      </td>
+                      <td>
+                        <span
+                          className={`status-pill ${
+                            r.meets_threshold ? "status-voided" : "status-printed"
+                          }`}
+                        >
+                          {r.meets_threshold ? "≥ $600 Required" : "Under $600"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           )}
 
           {tab === "check-register" && (

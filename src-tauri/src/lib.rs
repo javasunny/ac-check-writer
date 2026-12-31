@@ -7,7 +7,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_sql::{Migration, MigrationKind};
 
+#[cfg(debug_assertions)]
+const DB_FILENAME: &str = "ac_check_writer_dev.db";
+#[cfg(debug_assertions)]
+const DB_URL: &str = "sqlite:ac_check_writer_dev.db";
+#[cfg(debug_assertions)]
+const BACKUPS_DIR_NAME: &str = "backups-dev";
+
+#[cfg(not(debug_assertions))]
 const DB_FILENAME: &str = "ac_check_writer.db";
+#[cfg(not(debug_assertions))]
+const DB_URL: &str = "sqlite:ac_check_writer.db";
+#[cfg(not(debug_assertions))]
+const BACKUPS_DIR_NAME: &str = "backups";
+
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 
 #[derive(Debug, Serialize)]
@@ -24,7 +37,12 @@ fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn backups_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    Ok(dir.join("backups"))
+    Ok(dir.join(BACKUPS_DIR_NAME))
+}
+
+#[tauri::command]
+fn get_db_url() -> String {
+    DB_URL.to_string()
 }
 
 fn now_stamp() -> u64 {
@@ -218,6 +236,15 @@ async fn print_pdf(
         #[cfg(target_os = "windows")]
         {
             let dest_str = dest.to_string_lossy().to_string();
+            let escaped = dest_str.replace('\'', "''");
+            let ps_script = format!("Start-Process -FilePath '{escaped}' -Verb Print");
+            if Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
+                .spawn()
+                .is_ok()
+            {
+                return Ok("native".to_string());
+            }
             Command::new("cmd")
                 .args(["/C", "start", "", &dest_str])
                 .spawn()
@@ -256,6 +283,12 @@ pub fn run() {
             sql: include_str!("../migrations/0003_check_pro_fields.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 4,
+            description: "categories_and_1099",
+            sql: include_str!("../migrations/0004_categories_and_1099.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
@@ -265,10 +298,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
-                .add_migrations("sqlite:ac_check_writer.db", migrations)
+                .add_migrations(DB_URL, migrations)
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            get_db_url,
             auto_backup_db,
             list_auto_backups,
             export_db_backup,

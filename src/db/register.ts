@@ -62,6 +62,22 @@ export async function setCheckCleared(
   );
 }
 
+export async function setChecksClearedBatch(
+  db: SqlDb,
+  checkIds: number[],
+  cleared: boolean
+): Promise<number> {
+  if (checkIds.length === 0) return 0;
+  const placeholders = checkIds.map((_, i) => `$${i + 2}`).join(", ");
+  const res = await db.execute(
+    `UPDATE checks
+     SET status = $1
+     WHERE status != 'voided' AND id IN (${placeholders})`,
+    [cleared ? "cleared" : "printed", ...checkIds]
+  );
+  return res.rowsAffected;
+}
+
 export interface VoidCheckInput {
   checkId: number;
   reason: string;
@@ -115,10 +131,10 @@ export async function voidCheck(
     const newCheckRes = await db.execute(
       `INSERT INTO checks (
         payer_profile_id, bank_account_id, check_number, check_date,
-        payee_name, payee_id, amount_cents, amount_words, memo,
+        payee_name, payee_id, amount_cents, amount_words, memo, category,
         check_type, paycheck_id, print_mode, layout_key, status,
         reprinted_from_check_id
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12, 'printed', $13)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13, 'printed', $14)`,
       [
         original.payer_profile_id,
         original.bank_account_id,
@@ -129,6 +145,7 @@ export async function voidCheck(
         original.amount_cents,
         original.amount_words,
         original.memo,
+        original.category ?? "",
         original.check_type,
         original.print_mode,
         original.layout_key,

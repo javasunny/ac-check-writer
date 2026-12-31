@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  detectTaxIdKind,
   formatCurrencyInput,
+  formatEin,
   formatSsn,
   formatUsPhone,
   US_STATES,
+  validateEin,
   validateSsn,
+  validateTaxId,
   validateUsPhone,
 } from "./formatters";
 
@@ -43,6 +47,59 @@ describe("validateSsn", () => {
     expect(validateSsn("900-12-3456").valid).toBe(false);
     expect(validateSsn("123-00-3456").valid).toBe(false);
     expect(validateSsn("123-45-0000").valid).toBe(false);
+  });
+});
+
+describe("formatEin", () => {
+  it("progressively adds a hyphen after 2 digits and caps at 9 digits", () => {
+    expect(formatEin("")).toBe("");
+    expect(formatEin("1")).toBe("1");
+    expect(formatEin("12")).toBe("12");
+    expect(formatEin("123")).toBe("12-3");
+    expect(formatEin("123456789")).toBe("12-3456789");
+    expect(formatEin("12-345678900")).toBe("12-3456789");
+  });
+});
+
+describe("validateEin", () => {
+  it("accepts empty and valid EINs", () => {
+    expect(validateEin("").valid).toBe(true);
+    expect(validateEin("   ").valid).toBe(true);
+    expect(validateEin("12-3456789")).toEqual({ valid: true, message: "Valid EIN" });
+    expect(validateEin("36-1234567").valid).toBe(true);
+  });
+
+  it("rejects incomplete EINs and invalid IRS prefixes", () => {
+    expect(validateEin("12-345678").valid).toBe(false);
+    for (const prefix of ["00", "07", "08", "09", "17", "18", "19", "28", "29", "49", "69", "70", "78", "79", "89", "96", "97"]) {
+      expect(validateEin(`${prefix}-1234567`)).toEqual({
+        valid: false,
+        message: "Invalid EIN prefix",
+      });
+    }
+  });
+});
+
+describe("detectTaxIdKind", () => {
+  it("detects formatted SSN vs EIN", () => {
+    expect(detectTaxIdKind("123-45-6789")).toBe("ssn");
+    expect(detectTaxIdKind(" 123-45-6789 ")).toBe("ssn");
+    expect(detectTaxIdKind("12-3456789")).toBe("ein");
+    expect(detectTaxIdKind("")).toBe("ein");
+  });
+});
+
+describe("validateTaxId", () => {
+  it("dispatches to EIN or SSN validation", () => {
+    expect(validateTaxId("").valid).toBe(true);
+    expect(validateTaxId("12-3456789")).toEqual({ valid: true, message: "Valid EIN" });
+    expect(validateTaxId("123-45-6789")).toEqual({ valid: true, message: "Valid SSN" });
+    expect(validateTaxId("00-1234567").valid).toBe(false);
+    expect(validateTaxId("000-45-6789", "ssn").valid).toBe(false);
+    expect(validateTaxId("07-1234567", "ein").valid).toBe(false);
+    expect(validateTaxId("07-1234567", "ssn")).toEqual({ valid: true, message: "Valid SSN" });
+    expect(validateTaxId("66-6123456", "ein")).toEqual({ valid: true, message: "Valid EIN" });
+    expect(validateTaxId("66-6123456", "ssn").valid).toBe(false);
   });
 });
 
