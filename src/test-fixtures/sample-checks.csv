@@ -1,0 +1,61 @@
+check_number,check_date,payee_name,amount,memo
+2001,2025-01-06,Sample Vendor 01 LLC,3377.43,Monthly service fee
+2002,2025-01-11,Sample Vendor 02 Inc,608.69,"Invoice #2025-2001, Unit 2"
+2003,2025-01-16,Sample Vendor 03 Corp,156.12,Account Number 000002002
+2004,2025-01-21,Sample Vendor 04 Co,3912.86,"Rent, Building A"
+2005,2025-01-26,Sample Vendor 05 LLC,1466.94,"Supplies and maintenance, Q1"
+2006,2025-01-31,Acme Property Management LLC,1308.93,Utility bill
+2007,2025-02-05,City Electric Co,1195.26,"Annual renewal, policy #2006"
+2008,2025-02-10,Metro Water Utility,756.58,Monthly service fee
+2009,2025-02-15,Northside Gas Service,3886.23,"Invoice #2025-2008, Unit 1"
+2010,2025-02-20,Apex Office Supplies,562.36,Account Number 000002009
+2011,2025-02-25,Example Logistics Group,3572.85,"Rent, Building A"
+2012,2025-03-02,Demo Maintenance Services,3908.23,"Supplies and maintenance, Q4"
+2013,2025-03-07,Generic Insurance Agency,2884.29,Utility bill
+2014,2025-03-12,Placeholder Telecom Inc,480.80,"Annual renewal, policy #2013"
+2015,2025-03-17,Test Equipment Rental,3120.88,Monthly service fee
+2016,2025-03-22,Fictional Security LLC,2237.08,"Invoice #2025-2015, Unit 4"
+2017,2025-03-27,Mock Cleaning Co,191.63,Account Number 000002016
+2018,2025-04-01,Template Packaging Inc,181.22,"Rent, Building A"
+2019,2025-04-06,Sandbox Printing LLC,516.23,"Supplies and maintenance, Q3"
+2020,2025-04-11,Dummy Courier Service,1171.29,Utility bill
+2021,2025-04-16,Jane Example,1244.81,"Annual renewal, policy #2020"
+2022,2025-04-21,John Sample,2674.51,Monthly service fee
+2023,2025-04-26,Pat Placeholder,3181.31,"Invoice #2025-2022, Unit 3"
+2024,2025-05-01,Sam Fictional,164.12,Account Number 000002023
+2025,2025-05-06,Alex Demo,2967.54,"Rent, Building A"
+2026,2025-05-11,Chris Mock,1067.48,"Supplies and maintenance, Q2"
+2027,2025-05-16,Morgan Template,3779.00,Utility bill
+2028,2025-05-21,Jane Example,3701.96,"Annual renewal, policy #2027"
+2029,2025-05-26,Template Packaging Inc,2224.49,Monthly service fee
+2030,2025-05-31,Metro Water Utility,2380.14,"Invoice #2025-2029, Unit 2"
+2031,2025-06-05,Sandbox Printing LLC,1483.52,Account Number 000002030
+2032,2025-06-10,Chris Mock,59.07,"Rent, Building A"
+2033,2025-06-15,Alex Demo,4249.81,"Supplies and maintenance, Q1"
+2034,2025-06-20,Acme Property Management LLC,3685.26,Utility bill
+2035,2025-06-25,Placeholder Telecom Inc,1808.89,"Annual renewal, policy #2034"
+2036,2025-06-30,Northside Gas Service,840.16,Monthly service fee
+2037,2025-07-05,City Electric Co,4027.90,"Invoice #2025-2036, Unit 1"
+2038,2025-07-10,Example Logistics Group,560.87,Account Number 000002037
+2039,2025-07-15,Sample Vendor 03 Corp,2016.91,"Rent, Building A"
+2040,2025-07-20,Sample Vendor 04 Co,1907.08,"Supplies and maintenance, Q4"
+2041,2025-07-25,Demo Maintenance Services,3190.26,Utility bill
+2042,2025-07-30,Northside Gas Service,4256.67,"Annual renewal, policy #2041"
+2043,2025-08-04,Sample Vendor 02 Inc,3850.89,Monthly service fee
+2044,2025-08-09,Test Equipment Rental,2836.37,"Invoice #2025-2043, Unit 4"
+2045,2025-08-14,Sample Vendor 04 Co,2009.61,Account Number 000002044
+2046,2025-08-19,Sample Vendor 03 Corp,2919.28,"Rent, Building A"
+2047,2025-08-24,Apex Office Supplies,4373.46,"Supplies and maintenance, Q3"
+2048,2025-08-29,Jane Example,3267.82,Utility bill
+2049,2025-09-03,Demo Maintenance Services,3051.98,"Annual renewal, policy #2048"
+2050,2025-09-08,City Electric Co,3718.98,Monthly service fee
+2051,2025-09-13,Sample Vendor 03 Corp,265.25,"Invoice #2025-2050, Unit 3"
+2052,2025-09-18,John Sample,1219.84,Account Number 000002051
+2053,2025-09-23,Alex Demo,1542.22,"Rent, Building A"
+2054,2025-09-28,Sample Vendor 03 Corp,1245.49,"Supplies and maintenance, Q2"
+2055,2025-10-03,Sample Vendor 04 Co,2017.95,Utility bill
+2056,2025-10-08,Northside Gas Service,2402.17,"Annual renewal, policy #2055"
+2057,2025-10-13,Jane Example,4398.14,Monthly service fee
+2058,2025-10-18,Demo Maintenance Services,877.77,"Invoice #2025-2057, Unit 2"
+2059,2025-10-23,Demo Maintenance Services,1887.64,Account Number 000002058
+2060,2025-10-28,City Electric Co,3538.64,"Rent, Building A"

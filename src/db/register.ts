@@ -1,0 +1,246 @@
+import { advanceNextCheckNumber, type SqlDb } from "./profiles";
+import type { CheckRecord, CheckStatus, CheckType } from "./types";
+
+export interface CheckRegisterFilter {
+  payerProfileId: number;
+  status?: CheckStatus | "all";
+  checkType?: CheckType | "all";
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+}
+
+export async function listChecks(
+  db: SqlDb,
+  filter: CheckRegisterFilter
+): Promise<CheckRecord[]> {
+  const conditions: string[] = ["payer_profile_id = $1"];
+  const params: unknown[] = [filter.payerProfileId];
+  let idx = 2;
+
+  if (filter.status && filter.status !== "all") {
+    conditions.push(`status = $${idx++}`);
+    params.push(filter.status);
+  }
+  if (filter.checkType && filter.checkType !== "all") {
+    conditions.push(`check_type = $${idx++}`);
+    params.push(filter.checkType);
+  }
+  if (filter.startDate?.trim()) {
+    conditions.push(`check_date >= $${idx++}`);
+    params.push(filter.startDate.trim());
+  }
+  if (filter.endDate?.trim()) {
+    conditions.push(`check_date <= $${idx++}`);
+    params.push(filter.endDate.trim());
+  }
+  if (filter.search?.trim()) {
+    const like = `%${filter.search.trim()}%`;
+    conditions.push(`(check_number LIKE $${idx} OR payee_name LIKE $${idx} OR memo LIKE $${idx})`);
+    params.push(like);
+    idx++;
+  }
+
+  return db.select<CheckRecord[]>(
+    `SELECT * FROM checks
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY check_date DESC, id DESC`,
+    params
+  );
+}
+
+export async function setCheckCleared(
+  db: SqlDb,
+  checkId: number,
+  cleared: boolean
+): Promise<void> {
+  await db.execute(
+    `UPDATE checks
+     SET status = $1
+     WHERE id = $2 AND status != 'voided'`,
+    [cleared ? "cleared" : "printed", checkId]
+  );
+}
+
+export interface VoidCheckInput {
+  checkId: number;
+  reason: string;
+  reprintWithCheckNumber?: string;
+}
+
+export interface VoidCheckResult {
+  voidedCheckId: number;
+  voidedPaycheckId: number | null;
+  reprintedCheckId: number | null;
+  reprintedPaycheckId: number | null;
+}
+
+export async function voidCheck(
+  db: SqlDb,
+  input: VoidCheckInput
+): Promise<VoidCheckResult> {
+  const rows = await db.select<CheckRecord[]>(
+    `SELECT * FROM checks WHERE id = $1`,
+    [input.checkId]
+  );
+  const original = rows[0];
+  if (!original) {
+    throw new Error(`Check #${input.checkId} not found.`);
+  }
+  if (original.status === "voided") {
+    throw new Error(`Check #${original.check_number} is already voided.`);
+  }
+
+  await db.execute(
+    `UPDATE checks
+     SET status = 'voided',
+         voided_at = datetime('now'),
+         void_reason = $1
+     WHERE id = $2`,
+    [input.reason.trim() || "Voided", original.id]
+  );
+
+  if (original.paycheck_id !== null) {
+    await db.execute(
+      `UPDATE paychecks SET is_voided = 1 WHERE id = $1`,
+      [original.paycheck_id]
+    );
+  }
+
+  let reprintedCheckId: number | null = null;
+  let reprintedPaycheckId: number | null = null;
+  const newCheckNo = input.reprintWithCheckNumber?.trim();
+
+  if (newCheckNo) {
+    const newCheckRes = await db.execute(
+      `INSERT INTO checks (
+        payer_profile_id, bank_account_id, check_number, check_date,
+        payee_name, payee_id, amount_cents, amount_words, memo,
+        check_type, paycheck_id, print_mode, layout_key, status,
+        reprinted_from_check_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12, 'printed', $13)`,
+      [
+        original.payer_profile_id,
+        original.bank_account_id,
+        newCheckNo,
+        original.check_date,
+        original.payee_name,
+        original.payee_id,
+        original.amount_cents,
+        original.amount_words,
+        original.memo,
+        original.check_type,
+        original.print_mode,
+        original.layout_key,
+        original.id,
+      ]
+    );
+    reprintedCheckId = Number(newCheckRes.lastInsertId);
+
+    if (original.paycheck_id !== null) {
+      const pcRows = await db.select<
+        {
+          pay_run_id: number;
+          employee_id: number;
+          tax_year: number;
+          period_start: string;
+          period_end: string;
+          pay_date: string;
+          gross_cents: number;
+          total_deductions_cents: number;
+          net_cents: number;
+        }[]
+      >(`SELECT * FROM paychecks WHERE id = $1`, [original.paycheck_id]);
+
+      const pc = pcRows[0];
+      if (pc) {
+        const newPcRes = await db.execute(
+          `INSERT INTO paychecks (
+            pay_run_id, employee_id, check_id, tax_year,
+            period_start, period_end, pay_date,
+            gross_cents, total_deductions_cents, net_cents, is_voided
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0)`,
+          [
+            pc.pay_run_id,
+            pc.employee_id,
+            reprintedCheckId,
+            pc.tax_year,
+            pc.period_start,
+            pc.period_end,
+            pc.pay_date,
+            pc.gross_cents,
+            pc.total_deductions_cents,
+            pc.net_cents,
+          ]
+        );
+        reprintedPaycheckId = Number(newPcRes.lastInsertId);
+
+        await db.execute(
+          `UPDATE checks SET paycheck_id = $1 WHERE id = $2`,
+          [reprintedPaycheckId, reprintedCheckId]
+        );
+
+        const earnings = await db.select<
+          {
+            earning_type_id: number | null;
+            label: string;
+            hours_hundredths: number;
+            rate_cents: number;
+            amount_cents: number;
+          }[]
+        >(`SELECT * FROM paycheck_earnings WHERE paycheck_id = $1`, [original.paycheck_id]);
+
+        for (const e of earnings) {
+          await db.execute(
+            `INSERT INTO paycheck_earnings
+              (paycheck_id, earning_type_id, label, hours_hundredths, rate_cents, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+              reprintedPaycheckId,
+              e.earning_type_id,
+              e.label,
+              e.hours_hundredths,
+              e.rate_cents,
+              e.amount_cents,
+            ]
+          );
+        }
+
+        const deductions = await db.select<
+          {
+            deduction_type_id: number | null;
+            label: string;
+            calc_mode: "fixed" | "percent";
+            rate_bp: number;
+            amount_cents: number;
+          }[]
+        >(`SELECT * FROM paycheck_deductions WHERE paycheck_id = $1`, [original.paycheck_id]);
+
+        for (const d of deductions) {
+          await db.execute(
+            `INSERT INTO paycheck_deductions
+              (paycheck_id, deduction_type_id, label, calc_mode, rate_bp, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+              reprintedPaycheckId,
+              d.deduction_type_id,
+              d.label,
+              d.calc_mode,
+              d.rate_bp,
+              d.amount_cents,
+            ]
+          );
+        }
+      }
+    }
+
+    await advanceNextCheckNumber(db, original.bank_account_id, newCheckNo);
+  }
+
+  return {
+    voidedCheckId: original.id,
+    voidedPaycheckId: original.paycheck_id,
+    reprintedCheckId,
+    reprintedPaycheckId,
+  };
+}

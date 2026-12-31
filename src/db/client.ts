@@ -1,0 +1,38 @@
+import Database from "@tauri-apps/plugin-sql";
+import initialSql from "../../src-tauri/migrations/0001_initial.sql?raw";
+import rateHistorySql from "../../src-tauri/migrations/0002_employee_rate_history.sql?raw";
+import checkProSql from "../../src-tauri/migrations/0003_check_pro_fields.sql?raw";
+import { createMemorySqliteDb } from "./browserSqlite";
+import type { SqlDb } from "./profiles";
+
+export const DB_URL = "sqlite:ac_check_writer.db";
+
+let dbPromise: Promise<SqlDb> | null = null;
+
+export function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
+
+export async function getDb(): Promise<SqlDb> {
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      if (isTauriRuntime()) {
+        const db = await Database.load(DB_URL);
+        await db.execute("PRAGMA foreign_keys = ON;");
+        return db;
+      }
+      return createMemorySqliteDb({
+        initialSql: `${initialSql}\n${rateHistorySql}\n${checkProSql}`,
+        wasmUrl: "/sql-wasm.wasm",
+      });
+    })();
+  }
+  return dbPromise;
+}
+
+export function resetDbClientForTests(): void {
+  dbPromise = null;
+}

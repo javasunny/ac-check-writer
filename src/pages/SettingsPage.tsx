@@ -1,0 +1,1298 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getVersion } from "@tauri-apps/api/app";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { useFeedback } from "../components/FeedbackProvider";
+import { checkForUpdate, installUpdate, type UpdateProgress } from "../updater/updater";
+import { PdfPreviewModal } from "../components/PdfPreviewModal";
+import { StateSelect } from "../components/StateSelect";
+import {
+  exportDatabaseBackup,
+  importDatabaseBackup,
+  listAutoBackups,
+  listSettings,
+  setSetting,
+  type BackupFileInfo,
+} from "../db/backup";
+import { getDb, isTauriRuntime } from "../db/client";
+import {
+  createBankAccount,
+  createPayerProfile,
+  deletePayerProfile,
+  listBankAccounts,
+  updateBankAccount,
+  updatePayerProfile,
+} from "../db/profiles";
+import type { BankAccount, LayoutKey, PayerProfile, PayerProfileType } from "../db/types";
+import { renderCalibrationPdf } from "../pdf/calibrationSheet";
+import {
+  getDefaultLayoutForProfileType,
+  getLayoutsForProfileType,
+} from "../pdf/layouts";
+import { isValidAbaRouting } from "../utils/abaChecksum";
+import { formatUsPhone, validateUsPhone } from "../utils/formatters";
+import { maskAccountNumber } from "../utils/masking";
+import { useEscapeKey } from "../utils/useEscapeKey";
+import { useModalAutoFocus } from "../utils/useModalAutoFocus";
+
+interface SettingsPageProps {
+  profiles: PayerProfile[];
+  activeProfile: PayerProfile | null;
+  onProfilesChanged: (selectProfileId?: number) => Promise<void>;
+}
+
+type CalibrationUnit = "pt" | "mm" | "in";
+
+const PT_PER_INCH = 72;
+const PT_PER_MM = 72 / 25.4;
+
+const CALIBRATION_PRESETS: ReadonlyArray<{
+  key: string;
+  label: string;
+  xPt: number;
+  yPt: number;
+}> = [
+  { key: "standard", label: "Standard Blank Stock (0, 0)", xPt: 0, yPt: 0 },
+  { key: "quickbooks-top", label: "QuickBooks Top Voucher (0, +2 pt)", xPt: 0, yPt: 2 },
+  { key: "versacheck-1000", label: "VersaCheck Form #1000 (-1.5, +1.5 pt)", xPt: -1.5, yPt: 1.5 },
+  { key: "laser-middle", label: "Laser Middle Check (0, -2 pt)", xPt: 0, yPt: -2 },
+  { key: "laser-bottom", label: "Laser Bottom Check (0, +3 pt)", xPt: 0, yPt: 3 },
+];
+
+function ptToUnit(pt: number, unit: CalibrationUnit): number {
+  if (unit === "in") return Number((pt / PT_PER_INCH).toFixed(3));
+  if (unit === "mm") return Number((pt / PT_PER_MM).toFixed(2));
+  return Number(pt.toFixed(1));
+}
+
+function unitToPt(val: number, unit: CalibrationUnit): number {
+  if (unit === "in") return Number((val * PT_PER_INCH).toFixed(2));
+  if (unit === "mm") return Number((val * PT_PER_MM).toFixed(2));
+  return Number(val.toFixed(2));
+}
+
+function nudgeStepPt(unit: CalibrationUnit): number {
+  if (unit === "in") return 0.02 * PT_PER_INCH;
+  if (unit === "mm") return 0.5 * PT_PER_MM;
+  return 1;
+}
+
+interface ProfileFormState {
+  id: number | null;
+  type: PayerProfileType;
+  name: string;
+  address_line1: string;
+  address_line2: string;
+  city: string;
+  state: string;
+  zip: string;
+  phone: string;
+  default_layout: LayoutKey;
+  offset_x_pt: string;
+  offset_y_pt: string;
+  signature_path: string;
+  logo_path: string;
+  void_after_days: string;
+  bank_id: number | null;
+  bank_name: string;
+  bank_address: string;
+  routing_number: string;
+  fractional_number: string;
+  account_number: string;
+  next_check_number: string;
+}
+
+function emptyForm(type: PayerProfileType): ProfileFormState {
+  return {
+    id: null,
+    type,
+    name: "",
+    address_line1: "",
+    address_line2: "",
+    city: "",
+    state: "",
+    zip: "",
+    phone: "",
+    default_layout: getDefaultLayoutForProfileType(type),
+    offset_x_pt: "0",
+    offset_y_pt: "0",
+    signature_path: "",
+    logo_path: "",
+    void_after_days: "0",
+    bank_id: null,
+    bank_name: "",
+    bank_address: "",
+    routing_number: "",
+    fractional_number: "",
+    account_number: "",
+    next_check_number: "1001",
+  };
+}
+
+export function SettingsPage({
+  profiles,
+  activeProfile,
+  onProfilesChanged,
+}: SettingsPageProps) {
+  const { toast, confirm } = useFeedback();
+  const [activeTab, setActiveTab] = useState<"profiles" | "backup">("profiles");
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const profileModalRef = useRef<HTMLFormElement>(null);
+  useModalAutoFocus(showProfileModal, profileModalRef);
+  const [form, setForm] = useState<ProfileFormState>(emptyForm("company"));
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [showAccount, setShowAccount] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [calibrationPdf, setCalibrationPdf] = useState<Uint8Array | null>(null);
+  const [calibUnit, setCalibUnit] = useState<CalibrationUnit>("pt");
+
+  const [retentionCount, setRetentionCount] = useState("10");
+  const [ssBase2025, setSsBase2025] = useState("176100.00");
+  const [ssBase2026, setSsBase2026] = useState("184500.00");
+  const [backups, setBackups] = useState<BackupFileInfo[]>([]);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+
+  useEffect(() => {
+    if (isTauriRuntime()) {
+      getVersion()
+        .then((v) => setAppVersion(v))
+        .catch(() => setAppVersion(""));
+    }
+  }, []);
+
+  async function handleCheckForUpdates() {
+    if (!isTauriRuntime() || checkingUpdate || updatingApp) return;
+    setCheckingUpdate(true);
+    try {
+      const update = await checkForUpdate();
+      if (!update) {
+        toast.success("You are on the latest version.");
+        return;
+      }
+      const ok = await confirm({
+        title: `Update Available (v${update.version})`,
+        message: update.body
+          ? `A new version (v${update.version}) is available.\n\n${update.body}\n\nDownload and restart now?`
+          : `A new version (v${update.version}) is available. Download and restart now?`,
+        confirmLabel: "Update & Restart",
+        cancelLabel: "Later",
+      });
+      if (!ok) return;
+      setUpdatingApp(true);
+      await installUpdate(update, (p) => setUpdateProgress(p));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      setUpdatingApp(false);
+      setUpdateProgress(null);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function loadBackupAndGlobalSettings() {
+    try {
+      const db = await getDb();
+      const rows = await listSettings(db);
+      const map = new Map(rows.map((r) => [r.key, r.value]));
+      if (map.get("backup_retention_count")) {
+        setRetentionCount(map.get("backup_retention_count")!);
+      }
+      if (map.get("ss_wage_base_2025")) {
+        setSsBase2025((Number(map.get("ss_wage_base_2025")) / 100).toFixed(2));
+      }
+      if (map.get("ss_wage_base_2026")) {
+        setSsBase2026((Number(map.get("ss_wage_base_2026")) / 100).toFixed(2));
+      }
+      if (isTauriRuntime()) {
+        setBackups(await listAutoBackups());
+      }
+    } catch {
+      // Ignore in initial render
+    }
+  }
+
+  useEffect(() => {
+    void loadBackupAndGlobalSettings();
+  }, []);
+
+  useEffect(() => {
+    if (!activeProfile) {
+      setBankAccounts([]);
+      setForm(emptyForm("company"));
+      return;
+    }
+    void loadProfileIntoForm(activeProfile, false);
+  }, [activeProfile?.id]);
+
+  async function loadProfileIntoForm(profile: PayerProfile, openModal = true) {
+    setError(null);
+    setShowAccount(false);
+
+    let defaultBank: BankAccount | undefined;
+    const db = await getDb();
+    const accounts = await listBankAccounts(db, profile.id);
+    setBankAccounts(accounts);
+    defaultBank = accounts[0];
+
+    setForm({
+      id: profile.id,
+      type: profile.type,
+      name: profile.name,
+      address_line1: profile.address_line1,
+      address_line2: profile.address_line2,
+      city: profile.city,
+      state: profile.state,
+      zip: profile.zip,
+      phone: formatUsPhone(profile.phone),
+      default_layout: profile.default_layout,
+      offset_x_pt: String(profile.offset_x_pt),
+      offset_y_pt: String(profile.offset_y_pt),
+      signature_path: profile.signature_path ?? "",
+      logo_path: profile.logo_path ?? "",
+      void_after_days: String(profile.void_after_days ?? 0),
+      bank_id: defaultBank?.id ?? null,
+      bank_name: defaultBank?.bank_name ?? "",
+      bank_address: defaultBank?.bank_address ?? "",
+      routing_number: defaultBank?.routing_number ?? "",
+      fractional_number: defaultBank?.fractional_number ?? "",
+      account_number: defaultBank?.account_number ?? "",
+      next_check_number: String(defaultBank?.next_check_number ?? 1001),
+    });
+    if (openModal) {
+      setShowProfileModal(true);
+    }
+  }
+
+  function startNewProfile(type: PayerProfileType) {
+    setError(null);
+    setShowAccount(true);
+    setBankAccounts([]);
+    setForm(emptyForm(type));
+    setShowProfileModal(true);
+  }
+
+  function closeProfileModal() {
+    setShowProfileModal(false);
+    setError(null);
+  }
+
+  useEscapeKey(showProfileModal && !calibrationPdf, closeProfileModal);
+
+  async function handleChooseSignature() {
+    if (!isTauriRuntime()) {
+      setError("Choosing a local signature file requires the desktop app.");
+      return;
+    }
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
+    });
+    if (typeof selected === "string") {
+      setForm((prev) => ({ ...prev, signature_path: selected }));
+    }
+  }
+
+  async function handleChooseLogo() {
+    if (!isTauriRuntime()) {
+      setError("Choosing a local logo file requires the desktop app.");
+      return;
+    }
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
+    });
+    if (typeof selected === "string") {
+      setForm((prev) => ({ ...prev, logo_path: selected }));
+    }
+  }
+
+  function nudgeOffset(dxPt: number, dyPt: number) {
+    setForm((prev) => {
+      const nextX = (Number.parseFloat(prev.offset_x_pt) || 0) + dxPt;
+      const nextY = (Number.parseFloat(prev.offset_y_pt) || 0) + dyPt;
+      return {
+        ...prev,
+        offset_x_pt: String(Number(nextX.toFixed(2))),
+        offset_y_pt: String(Number(nextY.toFixed(2))),
+      };
+    });
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    if (!form.name.trim()) {
+      setError("Profile name is required.");
+      return;
+    }
+    if (!form.bank_name.trim()) {
+      setError("Bank name is required.");
+      return;
+    }
+    if (!isValidAbaRouting(form.routing_number.trim())) {
+      setError("Routing number must be a valid 9-digit ABA number (checksum failed).");
+      return;
+    }
+    if (!form.account_number.trim()) {
+      setError("Account number is required.");
+      return;
+    }
+    const nextCheck = Number.parseInt(form.next_check_number, 10);
+    if (!Number.isInteger(nextCheck) || nextCheck <= 0) {
+      setError("Next check number must be a positive integer.");
+      return;
+    }
+    const offsetX = Number.parseFloat(form.offset_x_pt) || 0;
+    const offsetY = Number.parseFloat(form.offset_y_pt) || 0;
+    const voidAfterDays = Math.max(0, Number.parseInt(form.void_after_days, 10) || 0);
+
+    setSaving(true);
+    try {
+      const db = await getDb();
+      if (form.id === null) {
+        const newId = await createPayerProfile(
+          db,
+          {
+            type: form.type,
+            name: form.name,
+            address_line1: form.address_line1,
+            address_line2: form.address_line2,
+            city: form.city,
+            state: form.state,
+            zip: form.zip,
+            phone: form.phone,
+            default_layout: form.default_layout,
+            offset_x_pt: offsetX,
+            offset_y_pt: offsetY,
+            signature_path: form.signature_path || null,
+            logo_path: form.logo_path || null,
+            void_after_days: voidAfterDays,
+          },
+          {
+            bank_name: form.bank_name,
+            bank_address: form.bank_address,
+            routing_number: form.routing_number,
+            fractional_number: form.fractional_number,
+            account_number: form.account_number,
+            next_check_number: nextCheck,
+          }
+        );
+        await onProfilesChanged(newId);
+        setShowAccount(false);
+        setShowProfileModal(false);
+        toast.success("Profile and default bank account created.");
+      } else {
+        await updatePayerProfile(db, form.id, {
+          name: form.name,
+          address_line1: form.address_line1,
+          address_line2: form.address_line2,
+          city: form.city,
+          state: form.state,
+          zip: form.zip,
+          phone: form.phone,
+          default_layout: form.default_layout,
+          offset_x_pt: offsetX,
+          offset_y_pt: offsetY,
+          signature_path: form.signature_path || null,
+          logo_path: form.logo_path || null,
+          void_after_days: voidAfterDays,
+        });
+        if (form.bank_id !== null) {
+          await updateBankAccount(db, form.bank_id, {
+            bank_name: form.bank_name,
+            bank_address: form.bank_address,
+            routing_number: form.routing_number,
+            fractional_number: form.fractional_number,
+            account_number: form.account_number,
+            next_check_number: nextCheck,
+          });
+        } else {
+          await createBankAccount(db, form.id, {
+            bank_name: form.bank_name,
+            bank_address: form.bank_address,
+            routing_number: form.routing_number,
+            fractional_number: form.fractional_number,
+            account_number: form.account_number,
+            next_check_number: nextCheck,
+            is_default: 1,
+          });
+        }
+        await onProfilesChanged(form.id);
+        setShowProfileModal(false);
+        toast.success("Profile settings saved.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(profile: PayerProfile) {
+    const ok = await confirm({
+      title: "Delete Profile",
+      message: `Are you sure you want to delete "${profile.name}" and all of its associated bank accounts, payees, checks, and payroll data?`,
+      confirmLabel: "Delete Profile",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const db = await getDb();
+      await deletePayerProfile(db, profile.id);
+      await onProfilesChanged();
+      toast.success(`Deleted profile "${profile.name}".`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handlePreviewCalibration() {
+    setError(null);
+    const offsetX = Number.parseFloat(form.offset_x_pt) || 0;
+    const offsetY = Number.parseFloat(form.offset_y_pt) || 0;
+    const bytes = await renderCalibrationPdf({
+      layoutKey: form.default_layout,
+      offsetXPt: offsetX,
+      offsetYPt: offsetY,
+    });
+    setCalibrationPdf(bytes);
+  }
+
+  const availableLayouts = getLayoutsForProfileType(form.type);
+  const routingValue = form.routing_number.trim();
+  const routingStatus =
+    routingValue.length === 0
+      ? null
+      : isValidAbaRouting(routingValue)
+      ? { ok: true, text: "Valid ABA routing number" }
+      : { ok: false, text: "Invalid ABA checksum (requires 9 valid digits)" };
+  const phoneStatus = form.phone.trim() ? validateUsPhone(form.phone) : null;
+
+  async function handleSaveGlobalSettings() {
+    try {
+      const db = await getDb();
+      const keep = Math.max(1, Number.parseInt(retentionCount, 10) || 10);
+      const b25 = Math.round((Number.parseFloat(ssBase2025.replace(/,/g, "")) || 176100) * 100);
+      const b26 = Math.round((Number.parseFloat(ssBase2026.replace(/,/g, "")) || 184500) * 100);
+      await setSetting(db, "backup_retention_count", String(keep));
+      await setSetting(db, "ss_wage_base_2025", String(b25));
+      await setSetting(db, "ss_wage_base_2026", String(b26));
+      setRetentionCount(String(keep));
+      toast.success("Saved global backup and Social Security wage base settings.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleExportDb() {
+    if (!isTauriRuntime()) {
+      toast.error("Exporting the .db file is available in the desktop app.");
+      return;
+    }
+    try {
+      const dest = await save({
+        defaultPath: `ac-check-writer-backup-${new Date().toISOString().slice(0, 10)}.db`,
+        filters: [{ name: "SQLite Database", extensions: ["db"] }],
+      });
+      if (!dest) return;
+      await exportDatabaseBackup(dest);
+      toast.success(`Exported database backup to ${dest}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleImportDb() {
+    if (!isTauriRuntime()) {
+      toast.error("Restoring a .db backup is available in the desktop app.");
+      return;
+    }
+    try {
+      const src = await open({
+        multiple: false,
+        filters: [{ name: "SQLite Database", extensions: ["db"] }],
+      });
+      if (typeof src !== "string") return;
+      const ok = await confirm({
+        title: "Restore Database Backup",
+        message:
+          "Restore this database backup? A safety copy of your current database will be saved first. Please restart the app after restoring.",
+        confirmLabel: "Restore Backup",
+        danger: true,
+      });
+      if (!ok) return;
+      const safetyName = await importDatabaseBackup(src);
+      toast.success(
+        `Database restored.${safetyName ? ` Safety backup saved as ${safetyName}.` : ""} Please restart the application to reload.`
+      );
+      setBackups(await listAutoBackups());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <div className="page-stack">
+      <div className="card">
+        <div className="card-header-row">
+          <div>
+            <h1>Settings</h1>
+            <p className="muted">
+              Manage payer profiles, bank accounts, print calibration, and backups.
+            </p>
+          </div>
+          {activeTab === "profiles" && (
+            <div className="button-group">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => startNewProfile("company")}
+              >
+                + New Company
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => startNewProfile("personal")}
+              >
+                + New Personal
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="tabs">
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "profiles" ? "active" : ""}`}
+            onClick={() => setActiveTab("profiles")}
+          >
+            Payer Profiles ({profiles.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "backup" ? "active" : ""}`}
+            onClick={() => setActiveTab("backup")}
+          >
+            Backup &amp; Payroll Settings
+          </button>
+        </div>
+
+        {activeTab === "profiles" ? (
+          <>
+            {error && !showProfileModal && (
+              <div className="banner banner-error">{error}</div>
+            )}
+
+            {profiles.length === 0 ? (
+              <div className="empty-state">
+                <p>No payer profiles yet. Create your first profile to get started.</p>
+                <div className="button-group" style={{ justifyContent: "center" }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => startNewProfile("company")}
+                  >
+                    + New Company Profile
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => startNewProfile("personal")}
+                  >
+                    + New Personal Profile
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Default Layout</th>
+                      <th>Offset (pt)</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {profiles.map((p) => (
+                      <tr
+                        key={p.id}
+                        className={activeProfile?.id === p.id ? "row-selected" : ""}
+                      >
+                        <td>
+                          <strong>{p.name}</strong>
+                        </td>
+                        <td>
+                          <span className={`pill pill-${p.type}`}>
+                            {p.type === "company" ? "Company" : "Personal"}
+                          </span>
+                        </td>
+                        <td>{p.default_layout}</td>
+                        <td>
+                          X: {p.offset_x_pt}, Y: {p.offset_y_pt}
+                        </td>
+                        <td>
+                          <div className="button-group">
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => void loadProfileIntoForm(p, true)}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              onClick={() => void handleDelete(p)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+          <div>
+            <p className="muted">
+              Data is stored locally in SQLite without app-level encryption. Use OS
+              full-disk encryption (FileVault / BitLocker) for security.
+            </p>
+
+            <div className="form-grid">
+              <label className="field">
+                <span>Auto-backup Retention Count</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={retentionCount}
+                  onChange={(e) => setRetentionCount(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>SS Wage Base 2025 ($)</span>
+                <input
+                  type="text"
+                  value={ssBase2025}
+                  onChange={(e) => setSsBase2025(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>SS Wage Base 2026 ($)</span>
+                <input
+                  type="text"
+                  value={ssBase2026}
+                  onChange={(e) => setSsBase2026(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleSaveGlobalSettings()}
+              >
+                Save Global Settings
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleExportDb()}
+              >
+                Export Backup (.db)
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleImportDb()}
+              >
+                Restore Backup (.db)
+              </button>
+            </div>
+
+            {backups.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <h3>Recent Automatic Backups ({backups.length})</h3>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>File</th>
+                      <th>Size</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backups.map((b) => (
+                      <tr key={b.file_name}>
+                        <td>
+                          <code>{b.file_name}</code>
+                        </td>
+                        <td>{(b.size_bytes / 1024).toFixed(1)} KB</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-header-row">
+          <div>
+            <h2>About &amp; Updates</h2>
+            <p className="muted">
+              AC Check Writer{appVersion ? ` v${appVersion}` : ""} — checks GitHub Releases for signed updates.
+            </p>
+          </div>
+          {isTauriRuntime() ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleCheckForUpdates()}
+              disabled={checkingUpdate || updatingApp}
+            >
+              {updatingApp
+                ? updateProgress?.stage === "relaunching"
+                  ? "Restarting..."
+                  : updateProgress?.stage === "installing"
+                  ? "Installing..."
+                  : updateProgress?.percent !== null && updateProgress?.percent !== undefined
+                  ? `Downloading ${updateProgress.percent}%`
+                  : "Downloading..."
+                : checkingUpdate
+                ? "Checking..."
+                : "Check for Updates"}
+            </button>
+          ) : (
+            <span className="muted" style={{ fontSize: 13 }}>
+              Auto-update is available in the desktop app.
+            </span>
+          )}
+        </div>
+        {updatingApp && updateProgress?.percent !== null && updateProgress?.percent !== undefined && (
+          <div className="update-progress-track" aria-hidden="true">
+            <div
+              className="update-progress-fill"
+              style={{ width: `${updateProgress.percent}%` }}
+            />
+          </div>
+        )}
+      </div>
+
+      {showProfileModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={form.id === null ? "Create Profile" : "Edit Profile"}
+        >
+          <form
+            ref={profileModalRef}
+            className="modal-panel modal-form modal-form-wide"
+            onSubmit={(e) => void handleSubmit(e)}
+          >
+            <div className="modal-header">
+              <div>
+                <h2>
+                  {form.id === null
+                    ? `Create ${form.type === "company" ? "Company" : "Personal"} Profile`
+                    : `Edit Profile: ${form.name}`}
+                </h2>
+                <p className="muted small">
+                  Configure address, bank account, layout, signature, and print
+                  offsets.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                aria-label="Close"
+                onClick={closeProfileModal}
+              >
+                ×
+              </button>
+            </div>
+
+            {error && <div className="banner banner-error">{error}</div>}
+
+            <div className="modal-body-scroll">
+              <div className="form-grid-12">
+                <label className="field col-4">
+                  <span>Profile Type</span>
+                  <select
+                    value={form.type}
+                    disabled={form.id !== null}
+                    onChange={(e) => {
+                      const nextType = e.target.value as PayerProfileType;
+                      setForm((prev) => ({
+                        ...prev,
+                        type: nextType,
+                        default_layout: getDefaultLayoutForProfileType(nextType),
+                      }));
+                    }}
+                  >
+                    <option value="company">Company</option>
+                    <option value="personal">Personal</option>
+                  </select>
+                </label>
+
+                <label className="field col-8">
+                  <span>
+                    {form.type === "company" ? "Company Name" : "Full Name"} *
+                  </span>
+                  <input
+                    type="text"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    placeholder={
+                      form.type === "company" ? "ACME Logistics LLC" : "Jane Doe"
+                    }
+                    required
+                  />
+                </label>
+
+                <label className="field col-8">
+                  <span>Address Line 1</span>
+                  <input
+                    type="text"
+                    value={form.address_line1}
+                    onChange={(e) =>
+                      setForm({ ...form, address_line1: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="field col-4">
+                  <span>Address Line 2</span>
+                  <input
+                    type="text"
+                    value={form.address_line2}
+                    onChange={(e) =>
+                      setForm({ ...form, address_line2: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="field col-5">
+                  <span>City</span>
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  />
+                </label>
+
+                <label className="field col-3">
+                  <span>State</span>
+                  <StateSelect
+                    value={form.state}
+                    onChange={(code) => setForm({ ...form, state: code })}
+                  />
+                </label>
+
+                <label className="field col-4">
+                  <span>ZIP Code</span>
+                  <input
+                    type="text"
+                    value={form.zip}
+                    onChange={(e) => setForm({ ...form, zip: e.target.value })}
+                  />
+                </label>
+
+                <label className="field col-5">
+                  <span>Phone</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={form.phone}
+                    onChange={(e) =>
+                      setForm({ ...form, phone: formatUsPhone(e.target.value) })
+                    }
+                    placeholder="(312) 555-1234"
+                  />
+                  {phoneStatus && !phoneStatus.valid && (
+                    <small className="text-error">{phoneStatus.message}</small>
+                  )}
+                </label>
+              </div>
+
+              <hr className="divider" />
+              <h3>Bank Account</h3>
+              {bankAccounts.length > 0 && !showAccount && (
+                <p className="muted small">
+                  Stored account number:{" "}
+                  <code>{maskAccountNumber(form.account_number)}</code>
+                </p>
+              )}
+
+              <div className="form-grid-12">
+                <label className="field col-5">
+                  <span>Bank Name *</span>
+                  <input
+                    type="text"
+                    value={form.bank_name}
+                    onChange={(e) =>
+                      setForm({ ...form, bank_name: e.target.value })
+                    }
+                    required
+                  />
+                </label>
+
+                <label className="field col-7">
+                  <span>Bank Address</span>
+                  <input
+                    type="text"
+                    value={form.bank_address}
+                    onChange={(e) =>
+                      setForm({ ...form, bank_address: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="field col-4">
+                  <span>Routing Number (ABA 9 digits) *</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={9}
+                    value={form.routing_number}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        routing_number: e.target.value.replace(/\D/g, ""),
+                      })
+                    }
+                    placeholder="021000021"
+                    required
+                  />
+                  {routingStatus && (
+                    <small className={routingStatus.ok ? "text-ok" : "text-error"}>
+                      {routingStatus.text}
+                    </small>
+                  )}
+                </label>
+
+                <label className="field col-5">
+                  <span>Account Number *</span>
+                  <div className="input-with-btn">
+                    <input
+                      type={showAccount ? "text" : "password"}
+                      value={form.account_number}
+                      onChange={(e) =>
+                        setForm({ ...form, account_number: e.target.value })
+                      }
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setShowAccount((v) => !v)}
+                    >
+                      {showAccount ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="field col-3">
+                  <span>Next Check # *</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.next_check_number}
+                    onChange={(e) =>
+                      setForm({ ...form, next_check_number: e.target.value })
+                    }
+                    required
+                  />
+                </label>
+
+                <label className="field col-4">
+                  <span>Bank Fractional # (Optional)</span>
+                  <input
+                    type="text"
+                    value={form.fractional_number}
+                    onChange={(e) =>
+                      setForm({ ...form, fractional_number: e.target.value })
+                    }
+                    placeholder="e.g. 2-1/710"
+                  />
+                </label>
+              </div>
+
+              <hr className="divider" />
+              <h3>Check Layout, Branding &amp; Security</h3>
+              <div className="form-grid-12">
+                <label className="field col-8">
+                  <span>Default Layout</span>
+                  <select
+                    value={form.default_layout}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        default_layout: e.target.value as LayoutKey,
+                      })
+                    }
+                  >
+                    {availableLayouts.map((layout) => (
+                      <option key={layout.key} value={layout.key}>
+                        {layout.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field col-4">
+                  <span>Void After Notice</span>
+                  <select
+                    value={form.void_after_days}
+                    onChange={(e) =>
+                      setForm({ ...form, void_after_days: e.target.value })
+                    }
+                  >
+                    <option value="0">None</option>
+                    <option value="60">VOID AFTER 60 DAYS</option>
+                    <option value="90">VOID AFTER 90 DAYS</option>
+                    <option value="180">VOID AFTER 180 DAYS</option>
+                  </select>
+                </label>
+
+                <label className="field col-6">
+                  <span>Company Logo (Optional PNG/JPG)</span>
+                  <div className="input-with-btn">
+                    <input
+                      type="text"
+                      readOnly
+                      value={form.logo_path}
+                      placeholder="No logo selected"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleChooseLogo()}
+                    >
+                      Browse
+                    </button>
+                    {form.logo_path && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setForm({ ...form, logo_path: "" })}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </label>
+
+                <label className="field col-6">
+                  <span>Signature Image (Optional PNG/JPG)</span>
+                  <div className="input-with-btn">
+                    <input
+                      type="text"
+                      readOnly
+                      value={form.signature_path}
+                      placeholder="No signature selected"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleChooseSignature()}
+                    >
+                      Browse
+                    </button>
+                    {form.signature_path && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setForm({ ...form, signature_path: "" })}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </label>
+              </div>
+
+              <div className="calibration-box">
+                <div className="calibration-header">
+                  <div>
+                    <h3 style={{ margin: 0 }}>Print Calibration</h3>
+                    <p className="muted small" style={{ marginTop: 2 }}>
+                      Fine-tune alignment for your printer. +X moves right, +Y moves up.
+                    </p>
+                  </div>
+                  <div className="unit-toggle" role="group" aria-label="Calibration unit">
+                    {(["pt", "mm", "in"] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        className={`unit-btn${calibUnit === u ? " active" : ""}`}
+                        onClick={() => setCalibUnit(u)}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="form-grid-12" style={{ alignItems: "end" }}>
+                  <label className="field col-6">
+                    <span>Check Stock Preset</span>
+                    <select
+                      value={
+                        CALIBRATION_PRESETS.find(
+                          (p) =>
+                            Math.abs((Number.parseFloat(form.offset_x_pt) || 0) - p.xPt) < 0.05 &&
+                            Math.abs((Number.parseFloat(form.offset_y_pt) || 0) - p.yPt) < 0.05
+                        )?.key ?? "custom"
+                      }
+                      onChange={(e) => {
+                        const preset = CALIBRATION_PRESETS.find((p) => p.key === e.target.value);
+                        if (preset) {
+                          setForm((prev) => ({
+                            ...prev,
+                            offset_x_pt: String(preset.xPt),
+                            offset_y_pt: String(preset.yPt),
+                          }));
+                        }
+                      }}
+                    >
+                      {CALIBRATION_PRESETS.map((p) => (
+                        <option key={p.key} value={p.key}>
+                          {p.label}
+                        </option>
+                      ))}
+                      <option value="custom">Custom Offset</option>
+                    </select>
+                  </label>
+
+                  <label className="field col-3">
+                    <span>Offset X ({calibUnit})</span>
+                    <input
+                      type="number"
+                      step={calibUnit === "in" ? "0.01" : calibUnit === "mm" ? "0.1" : "0.5"}
+                      value={ptToUnit(Number.parseFloat(form.offset_x_pt) || 0, calibUnit)}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        setForm((prev) => ({
+                          ...prev,
+                          offset_x_pt: String(Number.isFinite(v) ? unitToPt(v, calibUnit) : 0),
+                        }));
+                      }}
+                    />
+                  </label>
+
+                  <label className="field col-3">
+                    <span>Offset Y ({calibUnit})</span>
+                    <input
+                      type="number"
+                      step={calibUnit === "in" ? "0.01" : calibUnit === "mm" ? "0.1" : "0.5"}
+                      value={ptToUnit(Number.parseFloat(form.offset_y_pt) || 0, calibUnit)}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        setForm((prev) => ({
+                          ...prev,
+                          offset_y_pt: String(Number.isFinite(v) ? unitToPt(v, calibUnit) : 0),
+                        }));
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="calibration-controls">
+                  <div className="nudge-pad" role="group" aria-label="Nudge print offset">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => nudgeOffset(-nudgeStepPt(calibUnit), 0)}
+                    >
+                      ← Left
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => nudgeOffset(0, nudgeStepPt(calibUnit))}
+                    >
+                      ↑ Up
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => nudgeOffset(0, -nudgeStepPt(calibUnit))}
+                    >
+                      ↓ Down
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => nudgeOffset(nudgeStepPt(calibUnit), 0)}
+                    >
+                      Right →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() =>
+                        setForm((prev) => ({ ...prev, offset_x_pt: "0", offset_y_pt: "0" }))
+                      }
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handlePreviewCalibration()}
+                  >
+                    Print Calibration Sheet
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="form-actions modal-footer-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={closeProfileModal}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>
+                {saving
+                  ? "Saving..."
+                  : form.id === null
+                  ? "Create Profile"
+                  : "Save Settings"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {calibrationPdf && (
+        <PdfPreviewModal
+          title="Calibration Test Sheet"
+          fileName={`calibration-${form.default_layout}.pdf`}
+          pdfBytes={calibrationPdf}
+          onClose={() => setCalibrationPdf(null)}
+        />
+      )}
+    </div>
+  );
+}
