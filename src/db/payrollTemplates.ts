@@ -101,7 +101,19 @@ export async function toggleDeductionTypeActive(
   isActive: boolean
 ): Promise<void> {
   await db.execute(
-    `UPDATE deduction_types SET is_active = $1 WHERE id = $2 AND is_system = 0`,
+    `UPDATE deduction_types SET is_active = $1 WHERE id = $2`,
     [isActive ? 1 : 0, id]
+  );
+}
+
+export async function updateDeductionTypeDefaultRate(
+  db: SqlDb,
+  id: number,
+  defaultRateBp: number
+): Promise<void> {
+  const safeBp = Math.max(0, Math.min(10000, Math.round(defaultRateBp)));
+  await db.execute(
+    `UPDATE deduction_types SET default_rate_bp = $1 WHERE id = $2`,
+    [safeBp, id]
   );
 }

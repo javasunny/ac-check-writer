@@ -288,3 +288,168 @@ export async function get1099NecSummaryReport(
     meets_threshold: Number(r.total_cents) >= IRS_1099_NEC_THRESHOLD_CENTS,
   }));
 }
+
+export interface CpaMonthlySummaryRow {
+  employee_id: number;
+  employee_name: string;
+  paycheck_count: number;
+  total_hours_hundredths: number;
+  gross_cents: number;
+  fica_cents: number;
+  state_tax_cents: number;
+  other_deductions_cents: number;
+  net_cents: number;
+}
+
+export interface CpaMonthlyTotals {
+  paycheck_count: number;
+  total_hours_hundredths: number;
+  gross_cents: number;
+  fica_cents: number;
+  state_tax_cents: number;
+  other_deductions_cents: number;
+  net_cents: number;
+}
+
+export interface CpaMonthlySummaryResult {
+  year: number;
+  month: number;
+  rows: CpaMonthlySummaryRow[];
+  totals: CpaMonthlyTotals;
+}
+
+/**
+ * Single-table monthly summary for the CPA, grouped by Pay Date (non-voided checks only).
+ * Combines Social Security + Medicare into a single `fica_cents` column.
+ */
+export async function getCpaMonthlySummaryReport(
+  db: SqlDb,
+  payerProfileId: number,
+  year: number,
+  month: number
+): Promise<CpaMonthlySummaryResult> {
+  const mm = String(month).padStart(2, "0");
+  const lastDay = new Date(year, month, 0).getDate();
+  const startDate = `${year}-${mm}-01`;
+  const endDate = `${year}-${mm}-${String(lastDay).padStart(2, "0")}`;
+
+  const paychecks = await db.select<
+    {
+      paycheck_id: number;
+      employee_id: number;
+      employee_name: string;
+      gross_cents: number;
+      total_deductions_cents: number;
+      net_cents: number;
+    }[]
+  >(
+    `SELECT p.id AS paycheck_id,
+            p.employee_id,
+            (e.first_name || ' ' || e.last_name) AS employee_name,
+            p.gross_cents,
+            p.total_deductions_cents,
+            p.net_cents
+     FROM paychecks p
+     JOIN pay_runs pr ON pr.id = p.pay_run_id
+     JOIN employees e ON e.id = p.employee_id
+     WHERE pr.payer_profile_id = $1
+       AND p.is_voided = 0
+       AND p.pay_date >= $2
+       AND p.pay_date <= $3
+     ORDER BY e.last_name COLLATE NOCASE ASC, e.first_name COLLATE NOCASE ASC, p.pay_date ASC`,
+    [payerProfileId, startDate, endDate]
+  );
+
+  const byEmployee = new Map<number, CpaMonthlySummaryRow>();
+
+  for (const pc of paychecks) {
+    let row = byEmployee.get(pc.employee_id);
+    if (!row) {
+      row = {
+        employee_id: pc.employee_id,
+        employee_name: pc.employee_name.trim(),
+        paycheck_count: 0,
+        total_hours_hundredths: 0,
+        gross_cents: 0,
+        fica_cents: 0,
+        state_tax_cents: 0,
+        other_deductions_cents: 0,
+        net_cents: 0,
+      };
+      byEmployee.set(pc.employee_id, row);
+    }
+
+    row.paycheck_count += 1;
+    row.gross_cents += Number(pc.gross_cents);
+    row.net_cents += Number(pc.net_cents);
+
+    const hoursRows = await db.select<{ total_hours: number }[]>(
+      `SELECT COALESCE(SUM(hours_hundredths), 0) AS total_hours
+       FROM paycheck_earnings
+       WHERE paycheck_id = $1`,
+      [pc.paycheck_id]
+    );
+    row.total_hours_hundredths += Number(hoursRows[0]?.total_hours ?? 0);
+
+    const dedRows = await db.select<
+      { code: string | null; label: string; amount_cents: number }[]
+    >(
+      `SELECT dt.code, pd.label, pd.amount_cents
+       FROM paycheck_deductions pd
+       LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
+       WHERE pd.paycheck_id = $1`,
+      [pc.paycheck_id]
+    );
+
+    let matchedFica = 0;
+    let matchedState = 0;
+    for (const d of dedRows) {
+      const code = (d.code ?? "").toUpperCase();
+      const labelLower = d.label.trim().toLowerCase();
+      const amt = Number(d.amount_cents);
+      if (
+        code === "SS_TAX" ||
+        code === "MEDICARE" ||
+        /social security|medicare|\bfica\b/.test(labelLower)
+      ) {
+        matchedFica += amt;
+      } else if (
+        code === "STATE_TAX" ||
+        /state tax|withholding/.test(labelLower)
+      ) {
+        matchedState += amt;
+      }
+    }
+
+    row.fica_cents += matchedFica;
+    row.state_tax_cents += matchedState;
+    row.other_deductions_cents += Math.max(
+      0,
+      Number(pc.total_deductions_cents) - matchedFica - matchedState
+    );
+  }
+
+  const rows = Array.from(byEmployee.values());
+  const totals: CpaMonthlyTotals = rows.reduce(
+    (acc, r) => ({
+      paycheck_count: acc.paycheck_count + r.paycheck_count,
+      total_hours_hundredths: acc.total_hours_hundredths + r.total_hours_hundredths,
+      gross_cents: acc.gross_cents + r.gross_cents,
+      fica_cents: acc.fica_cents + r.fica_cents,
+      state_tax_cents: acc.state_tax_cents + r.state_tax_cents,
+      other_deductions_cents: acc.other_deductions_cents + r.other_deductions_cents,
+      net_cents: acc.net_cents + r.net_cents,
+    }),
+    {
+      paycheck_count: 0,
+      total_hours_hundredths: 0,
+      gross_cents: 0,
+      fica_cents: 0,
+      state_tax_cents: 0,
+      other_deductions_cents: 0,
+      net_cents: 0,
+    }
+  );
+
+  return { year, month, rows, totals };
+}

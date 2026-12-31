@@ -200,6 +200,19 @@ export interface PaycheckDeduction {
   amount_cents: number;
 }
 
+export interface PaycheckTimecard {
+  id: number;
+  paycheck_id: number;
+  work_date: string;
+  time_in: string;
+  time_out: string;
+  deduct_lunch: 0 | 1;
+  lunch_minutes: number;
+  worked_minutes: number;
+  notes: string;
+  created_at: string;
+}
+
 export interface YtdOpeningBalance {
   id: number;
   employee_id: number;

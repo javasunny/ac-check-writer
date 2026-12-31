@@ -1,3 +1,6 @@
+mod email;
+mod lan_upload;
+
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -289,6 +292,12 @@ pub fn run() {
             sql: include_str!("../migrations/0004_categories_and_1099.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 5,
+            description: "paycheck_timecards",
+            sql: include_str!("../migrations/0005_timecards.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
@@ -307,7 +316,11 @@ pub fn run() {
             list_auto_backups,
             export_db_backup,
             import_db_backup,
-            print_pdf
+            print_pdf,
+            lan_upload::start_lan_upload_session,
+            lan_upload::stop_lan_upload_session,
+            email::send_smtp_email,
+            email::draft_email_in_mail_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running AC Check Writer");

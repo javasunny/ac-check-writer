@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { readFile } from "@tauri-apps/plugin-fs";
 import { useFeedback } from "../components/FeedbackProvider";
 import { checkForUpdate, installUpdate, type UpdateProgress } from "../updater/updater";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
@@ -30,6 +32,31 @@ import {
 } from "../pdf/layouts";
 import { isValidAbaRouting } from "../utils/abaChecksum";
 import { formatUsPhone, validateUsPhone } from "../utils/formatters";
+import {
+  describeStoredImage,
+  detectImageMime,
+  loadImagePreviewUrl,
+  optimizeImageBytesToDataUrl,
+} from "../utils/signatureFile";
+import {
+  CPA_TEMPLATE_PLACEHOLDERS,
+  DEFAULT_CPA_BODY_TEMPLATE,
+  DEFAULT_CPA_SUBJECT_TEMPLATE,
+  isSmtpConfigured,
+  loadEmailSettings,
+  saveEmailSettings,
+  SMTP_PRESETS,
+  type EmailSettings,
+  type SmtpSecurity,
+} from "../utils/emailSettings";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENAI_MODEL,
+  loadOcrSettings,
+  saveOcrSettings,
+  type OcrProvider,
+  type OcrSettings,
+} from "../utils/timecardOcr";
 import { useEscapeKey } from "../utils/useEscapeKey";
 import { useModalAutoFocus } from "../utils/useModalAutoFocus";
 
@@ -133,11 +160,15 @@ export function SettingsPage({
   onProfilesChanged,
 }: SettingsPageProps) {
   const { toast, confirm } = useFeedback();
-  const [activeTab, setActiveTab] = useState<"profiles" | "backup">("profiles");
+  const [activeTab, setActiveTab] = useState<"profiles" | "backup" | "integrations">("profiles");
   const [showProfileModal, setShowProfileModal] = useState(false);
   const profileModalRef = useRef<HTMLFormElement>(null);
+  const logoFileInputRef = useRef<HTMLInputElement>(null);
+  const signatureFileInputRef = useRef<HTMLInputElement>(null);
   useModalAutoFocus(showProfileModal, profileModalRef);
   const [form, setForm] = useState<ProfileFormState>(emptyForm("company"));
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState<string | null>(null);
+  const [signaturePreviewUrl, setSignaturePreviewUrl] = useState<string | null>(null);
   const [showAccount, setShowAccount] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,6 +183,32 @@ export function SettingsPage({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+
+  const [ocrSettings, setOcrSettings] = useState<OcrSettings>({
+    provider: "gemini",
+    apiKey: "",
+    model: DEFAULT_GEMINI_MODEL,
+    baseUrl: "",
+  });
+  const [showOcrKey, setShowOcrKey] = useState(false);
+  const [savingOcr, setSavingOcr] = useState(false);
+
+  const [emailSettings, setEmailSettings] = useState<EmailSettings>({
+    cpaEmail: "",
+    cpaCcEmail: "",
+    cpaSubjectTemplate: DEFAULT_CPA_SUBJECT_TEMPLATE,
+    cpaBodyTemplate: DEFAULT_CPA_BODY_TEMPLATE,
+    fromName: "",
+    fromEmail: "",
+    smtpHost: "",
+    smtpPort: 587,
+    smtpSecurity: "starttls",
+    smtpUsername: "",
+    smtpPassword: "",
+  });
+  const [showSmtpPassword, setShowSmtpPassword] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
 
   useEffect(() => {
     if (isTauriRuntime()) {
@@ -204,6 +261,12 @@ export function SettingsPage({
       if (map.get("ss_wage_base_2026")) {
         setSsBase2026((Number(map.get("ss_wage_base_2026")) / 100).toFixed(2));
       }
+      const [loadedOcr, loadedEmail] = await Promise.all([
+        loadOcrSettings(db),
+        loadEmailSettings(db),
+      ]);
+      setOcrSettings(loadedOcr);
+      setEmailSettings(loadedEmail);
       if (isTauriRuntime()) {
         setBackups(await listAutoBackups());
       }
@@ -276,32 +339,92 @@ export function SettingsPage({
 
   useEscapeKey(showProfileModal && !calibrationPdf, closeProfileModal);
 
-  async function handleChooseSignature() {
+  useEffect(() => {
+    let cancelled = false;
+    loadImagePreviewUrl(form.logo_path)
+      .then((url) => {
+        if (!cancelled) setLogoPreviewUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setLogoPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [form.logo_path]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadImagePreviewUrl(form.signature_path)
+      .then((url) => {
+        if (!cancelled) setSignaturePreviewUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setSignaturePreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [form.signature_path]);
+
+  async function handleChooseImage(kind: "logo" | "signature") {
     if (!isTauriRuntime()) {
-      setError("Choosing a local signature file requires the desktop app.");
+      const ref = kind === "logo" ? logoFileInputRef : signatureFileInputRef;
+      ref.current?.click();
       return;
     }
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
-    });
-    if (typeof selected === "string") {
-      setForm((prev) => ({ ...prev, signature_path: selected }));
+    try {
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
+      });
+      if (typeof selected !== "string") return;
+      const bytes = await readFile(selected);
+      const dataUrl = await optimizeImageBytesToDataUrl(
+        bytes,
+        detectImageMime(selected)
+      );
+      setError(null);
+      setForm((prev) =>
+        kind === "logo"
+          ? { ...prev, logo_path: dataUrl }
+          : { ...prev, signature_path: dataUrl }
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  async function handleChooseLogo() {
-    if (!isTauriRuntime()) {
-      setError("Choosing a local logo file requires the desktop app.");
-      return;
+  async function handleBrowserImageFile(
+    kind: "logo" | "signature",
+    e: ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const dataUrl = await optimizeImageBytesToDataUrl(
+        bytes,
+        detectImageMime(file.name, file.type)
+      );
+      setError(null);
+      setForm((prev) =>
+        kind === "logo"
+          ? { ...prev, logo_path: dataUrl }
+          : { ...prev, signature_path: dataUrl }
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
-    });
-    if (typeof selected === "string") {
-      setForm((prev) => ({ ...prev, logo_path: selected }));
-    }
+  }
+
+  function handleChooseSignature() {
+    return handleChooseImage("signature");
+  }
+
+  function handleChooseLogo() {
+    return handleChooseImage("logo");
   }
 
   function nudgeOffset(dxPt: number, dyPt: number) {
@@ -575,6 +698,13 @@ export function SettingsPage({
           >
             Backup &amp; Payroll Settings
           </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "integrations" ? "active" : ""}`}
+            onClick={() => setActiveTab("integrations")}
+          >
+            AI OCR &amp; CPA Email
+          </button>
         </div>
 
         {activeTab === "profiles" ? (
@@ -658,7 +788,7 @@ export function SettingsPage({
               </div>
             )}
           </>
-        ) : (
+        ) : activeTab === "backup" ? (
           <div>
             <p className="muted">
               Data is stored locally in SQLite without app-level encryption. Use OS
@@ -741,6 +871,432 @@ export function SettingsPage({
                 </table>
               </div>
             )}
+          </div>
+        ) : (
+          <div className="page-stack">
+            <div className="subcard">
+              <h3>AI Timecard OCR (Optional)</h3>
+              <p className="muted small" style={{ marginBottom: 12 }}>
+                Configure a vision model API key to automatically read paper punch
+                timecard photos. Keys are stored locally in your SQLite database.
+                Without a key, manual punch entry works 100% offline.
+              </p>
+              <div className="form-grid-12">
+                <label className="field col-4">
+                  <span>Provider</span>
+                  <select
+                    value={ocrSettings.provider}
+                    onChange={(e) => {
+                      const nextProvider = e.target.value as OcrProvider;
+                      setOcrSettings((prev) => ({
+                        ...prev,
+                        provider: nextProvider,
+                        model:
+                          nextProvider === "openai"
+                            ? prev.model === DEFAULT_GEMINI_MODEL || !prev.model
+                              ? DEFAULT_OPENAI_MODEL
+                              : prev.model
+                            : prev.model === DEFAULT_OPENAI_MODEL || !prev.model
+                              ? DEFAULT_GEMINI_MODEL
+                              : prev.model,
+                      }));
+                    }}
+                  >
+                    <option value="gemini">Google Gemini (Recommended)</option>
+                    <option value="openai">OpenAI Compatible</option>
+                  </select>
+                </label>
+
+                <label className="field col-4">
+                  <span>Model</span>
+                  <input
+                    type="text"
+                    value={ocrSettings.model}
+                    placeholder={
+                      ocrSettings.provider === "openai"
+                        ? DEFAULT_OPENAI_MODEL
+                        : DEFAULT_GEMINI_MODEL
+                    }
+                    onChange={(e) =>
+                      setOcrSettings((prev) => ({ ...prev, model: e.target.value }))
+                    }
+                  />
+                </label>
+
+                <label className="field col-4">
+                  <span>API Key</span>
+                  <div className="input-with-icon">
+                    <input
+                      type={showOcrKey ? "text" : "password"}
+                      value={ocrSettings.apiKey}
+                      placeholder="Paste API key"
+                      onChange={(e) =>
+                        setOcrSettings((prev) => ({ ...prev, apiKey: e.target.value }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="input-icon-btn"
+                      aria-label={showOcrKey ? "Hide API key" : "Show API key"}
+                      title={showOcrKey ? "Hide API key" : "Show API key"}
+                      onClick={() => setShowOcrKey((v) => !v)}
+                    >
+                      {showOcrKey ? (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
+                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
+                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
+                          <path d="M3 3l18 18" />
+                        </svg>
+                      ) : (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                </label>
+
+                {ocrSettings.provider === "openai" && (
+                  <label className="field col-12">
+                    <span>Base URL (optional)</span>
+                    <input
+                      type="text"
+                      placeholder="https://api.openai.com/v1"
+                      value={ocrSettings.baseUrl}
+                      onChange={(e) =>
+                        setOcrSettings((prev) => ({ ...prev, baseUrl: e.target.value }))
+                      }
+                    />
+                  </label>
+                )}
+              </div>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={savingOcr}
+                  onClick={() => {
+                    void (async () => {
+                      setSavingOcr(true);
+                      try {
+                        const db = await getDb();
+                        await saveOcrSettings(db, ocrSettings);
+                        toast.success("AI OCR settings saved.");
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setSavingOcr(false);
+                      }
+                    })();
+                  }}
+                >
+                  {savingOcr ? "Saving..." : "Save AI OCR Settings"}
+                </button>
+              </div>
+            </div>
+
+            <div className="subcard">
+              <h3>CPA Email &amp; SMTP Server</h3>
+              <p className="muted small" style={{ marginBottom: 12 }}>
+                Send the monthly CPA Excel summary directly from Reports. For Gmail
+                or iCloud, use an <strong>App Password</strong> rather than your
+                normal login password.
+              </p>
+              <div className="form-grid-12">
+                <label className="field col-6">
+                  <span>Default CPA Email</span>
+                  <input
+                    type="email"
+                    placeholder="cpa@example.com"
+                    value={emailSettings.cpaEmail}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({ ...prev, cpaEmail: e.target.value }))
+                    }
+                  />
+                </label>
+                <label className="field col-6">
+                  <span>Default CC Email (optional)</span>
+                  <input
+                    type="text"
+                    placeholder="owner@company.com"
+                    value={emailSettings.cpaCcEmail}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({ ...prev, cpaCcEmail: e.target.value }))
+                    }
+                  />
+                </label>
+                <label className="field col-6">
+                  <span>Sender Name</span>
+                  <input
+                    type="text"
+                    placeholder={activeProfile?.name || "AC GROUP USA INC"}
+                    value={emailSettings.fromName}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({ ...prev, fromName: e.target.value }))
+                    }
+                  />
+                </label>
+                <label className="field col-6">
+                  <span>From Email</span>
+                  <input
+                    type="email"
+                    placeholder="you@gmail.com"
+                    value={emailSettings.fromEmail}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({ ...prev, fromEmail: e.target.value }))
+                    }
+                  />
+                </label>
+                <label className="field col-4">
+                  <span>SMTP Preset</span>
+                  <select
+                    value={
+                      SMTP_PRESETS.find(
+                        (p) =>
+                          p.host &&
+                          p.host === emailSettings.smtpHost &&
+                          p.port === emailSettings.smtpPort
+                      )?.key ?? "custom"
+                    }
+                    onChange={(e) => {
+                      const preset = SMTP_PRESETS.find((p) => p.key === e.target.value);
+                      if (preset && preset.host) {
+                        setEmailSettings((prev) => ({
+                          ...prev,
+                          smtpHost: preset.host,
+                          smtpPort: preset.port,
+                          smtpSecurity: preset.security,
+                        }));
+                      }
+                    }}
+                  >
+                    {SMTP_PRESETS.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field col-4">
+                  <span>SMTP Host</span>
+                  <input
+                    type="text"
+                    placeholder="smtp.gmail.com"
+                    value={emailSettings.smtpHost}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({ ...prev, smtpHost: e.target.value }))
+                    }
+                  />
+                </label>
+                <label className="field col-2">
+                  <span>Port</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={emailSettings.smtpPort}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({
+                        ...prev,
+                        smtpPort: Number.parseInt(e.target.value, 10) || 587,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="field col-2">
+                  <span>Security</span>
+                  <select
+                    value={emailSettings.smtpSecurity}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({
+                        ...prev,
+                        smtpSecurity: e.target.value as SmtpSecurity,
+                      }))
+                    }
+                  >
+                    <option value="starttls">STARTTLS</option>
+                    <option value="smtps">SSL/TLS</option>
+                  </select>
+                </label>
+                <label className="field col-6">
+                  <span>SMTP Username</span>
+                  <input
+                    type="text"
+                    placeholder="you@gmail.com"
+                    value={emailSettings.smtpUsername}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({
+                        ...prev,
+                        smtpUsername: e.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="field col-6">
+                  <span>SMTP Password / App Password</span>
+                  <div className="input-with-icon">
+                    <input
+                      type={showSmtpPassword ? "text" : "password"}
+                      value={emailSettings.smtpPassword}
+                      placeholder="Enter app password"
+                      onChange={(e) =>
+                        setEmailSettings((prev) => ({
+                          ...prev,
+                          smtpPassword: e.target.value,
+                        }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="input-icon-btn"
+                      aria-label={
+                        showSmtpPassword ? "Hide SMTP password" : "Show SMTP password"
+                      }
+                      title={
+                        showSmtpPassword ? "Hide SMTP password" : "Show SMTP password"
+                      }
+                      onClick={() => setShowSmtpPassword((v) => !v)}
+                    >
+                      {showSmtpPassword ? (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
+                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
+                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
+                          <path d="M3 3l18 18" />
+                        </svg>
+                      ) : (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="field col-12">
+                  <span>Default Subject Template</span>
+                  <input
+                    type="text"
+                    value={emailSettings.cpaSubjectTemplate}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({
+                        ...prev,
+                        cpaSubjectTemplate: e.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="field col-12">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span>Default Message Template</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() =>
+                        setEmailSettings((prev) => ({
+                          ...prev,
+                          cpaSubjectTemplate: DEFAULT_CPA_SUBJECT_TEMPLATE,
+                          cpaBodyTemplate: DEFAULT_CPA_BODY_TEMPLATE,
+                        }))
+                      }
+                    >
+                      Reset Template
+                    </button>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={emailSettings.cpaBodyTemplate}
+                    onChange={(e) =>
+                      setEmailSettings((prev) => ({
+                        ...prev,
+                        cpaBodyTemplate: e.target.value,
+                      }))
+                    }
+                  />
+                  <small className="muted">
+                    Available placeholders: <code>{CPA_TEMPLATE_PLACEHOLDERS}</code>
+                  </small>
+                </label>
+              </div>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={testingEmail || !isSmtpConfigured(emailSettings)}
+                  onClick={() => {
+                    void (async () => {
+                      if (!isTauriRuntime()) {
+                        toast.error("Test email sending is available in the desktop app.");
+                        return;
+                      }
+                      const recipient =
+                        emailSettings.fromEmail.trim() || emailSettings.cpaEmail.trim();
+                      if (!recipient) {
+                        toast.error("Enter a From Email first.");
+                        return;
+                      }
+                      setTestingEmail(true);
+                      try {
+                        await invoke("send_smtp_email", {
+                          input: {
+                            host: emailSettings.smtpHost,
+                            port: emailSettings.smtpPort,
+                            security: emailSettings.smtpSecurity,
+                            username: emailSettings.smtpUsername,
+                            password: emailSettings.smtpPassword,
+                            fromEmail: emailSettings.fromEmail,
+                            fromName: emailSettings.fromName,
+                            toEmail: recipient,
+                            ccEmail: "",
+                            subject: "AC Check Writer — SMTP Test Email",
+                            body: "Your SMTP settings in AC Check Writer are working properly.",
+                            attachmentName: "",
+                            attachmentBytes: [],
+                          },
+                        });
+                        toast.success(`Test email sent to ${recipient}.`);
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setTestingEmail(false);
+                      }
+                    })();
+                  }}
+                >
+                  {testingEmail ? "Sending Test..." : "Send Test Email"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={savingEmail}
+                  onClick={() => {
+                    void (async () => {
+                      setSavingEmail(true);
+                      try {
+                        const db = await getDb();
+                        await saveEmailSettings(db, emailSettings);
+                        toast.success("Email & SMTP settings saved.");
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setSavingEmail(false);
+                      }
+                    })();
+                  }}
+                >
+                  {savingEmail ? "Saving..." : "Save Email Settings"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1097,61 +1653,111 @@ export function SettingsPage({
                   </select>
                 </label>
 
-                <label className="field col-6">
+                <div className="field col-6">
                   <span>Company Logo (Optional PNG/JPG)</span>
-                  <div className="input-with-btn">
-                    <input
-                      type="text"
-                      readOnly
-                      value={form.logo_path}
-                      placeholder="No logo selected"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleChooseLogo()}
+                  <input
+                    ref={logoFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    hidden
+                    onChange={(e) => void handleBrowserImageFile("logo", e)}
+                  />
+                  <div className="image-picker-row">
+                    {logoPreviewUrl && (
+                      <div className="image-picker-preview">
+                        <img src={logoPreviewUrl} alt="Company logo preview" />
+                      </div>
+                    )}
+                    <div
+                      className={`image-picker-status${
+                        form.logo_path && !logoPreviewUrl
+                          ? " is-missing"
+                          : form.logo_path
+                            ? " has-value"
+                            : ""
+                      }`}
                     >
-                      Browse
-                    </button>
-                    {form.logo_path && (
+                      {form.logo_path && !logoPreviewUrl
+                        ? "File not found — click Replace to re-select"
+                        : describeStoredImage(form.logo_path, "No logo selected")}
+                    </div>
+                    <div className="image-picker-actions">
                       <button
                         type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => setForm({ ...form, logo_path: "" })}
+                        className="btn btn-sm"
+                        onClick={() => void handleChooseLogo()}
                       >
-                        Clear
+                        {form.logo_path ? "Replace" : "Browse"}
                       </button>
-                    )}
+                      {form.logo_path && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => setForm({ ...form, logo_path: "" })}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </label>
+                </div>
 
-                <label className="field col-6">
+                <div className="field col-6">
                   <span>Signature Image (Optional PNG/JPG)</span>
-                  <div className="input-with-btn">
-                    <input
-                      type="text"
-                      readOnly
-                      value={form.signature_path}
-                      placeholder="No signature selected"
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleChooseSignature()}
+                  <input
+                    ref={signatureFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    hidden
+                    onChange={(e) => void handleBrowserImageFile("signature", e)}
+                  />
+                  <div className="image-picker-row">
+                    {signaturePreviewUrl && (
+                      <div className="image-picker-preview">
+                        <img
+                          src={signaturePreviewUrl}
+                          alt="Signature image preview"
+                        />
+                      </div>
+                    )}
+                    <div
+                      className={`image-picker-status${
+                        form.signature_path && !signaturePreviewUrl
+                          ? " is-missing"
+                          : form.signature_path
+                            ? " has-value"
+                            : ""
+                      }`}
                     >
-                      Browse
-                    </button>
-                    {form.signature_path && (
+                      {form.signature_path && !signaturePreviewUrl
+                        ? "File not found — click Replace to re-select"
+                        : describeStoredImage(
+                            form.signature_path,
+                            "No signature selected"
+                          )}
+                    </div>
+                    <div className="image-picker-actions">
                       <button
                         type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => setForm({ ...form, signature_path: "" })}
+                        className="btn btn-sm"
+                        onClick={() => void handleChooseSignature()}
                       >
-                        Clear
+                        {form.signature_path ? "Replace" : "Browse"}
                       </button>
-                    )}
+                      {form.signature_path && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() =>
+                            setForm({ ...form, signature_path: "" })
+                          }
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </label>
+                </div>
               </div>
 
               <div className="calibration-box">

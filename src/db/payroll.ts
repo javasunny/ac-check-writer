@@ -6,7 +6,7 @@ import type {
 import type { PayrollCheckRenderItem } from "../pdf/payrollRenderer";
 import { amountToWords } from "../utils/amountToWords";
 import { advanceNextCheckNumber, type SqlDb } from "./profiles";
-import type { CalcMode, LayoutKey, PayRun, Paycheck, PrintMode } from "./types";
+import type { CalcMode, LayoutKey, PayRun, Paycheck, PaycheckTimecard, PrintMode } from "./types";
 
 export interface YtdItemSummary {
   typeId: number | null;
@@ -369,12 +369,23 @@ export async function getSsWageBaseForYear(
   return taxYear <= 2025 ? 17_610_000 : 18_450_000;
 }
 
+export interface FinalizePayRunTimecardInput {
+  work_date: string;
+  time_in: string;
+  time_out: string;
+  deduct_lunch: 0 | 1;
+  lunch_minutes: number;
+  worked_minutes: number;
+  notes: string;
+}
+
 export interface FinalizePayRunItem {
   employeeId: number;
   employeeName: string;
   checkNumber: string;
   memo: string;
   computed: ComputedPaycheck;
+  timecards?: FinalizePayRunTimecardInput[];
 }
 
 export interface FinalizePayRunInput {
@@ -508,6 +519,26 @@ export async function finalizePayRun(
       );
     }
 
+    if (item.timecards && item.timecards.length > 0) {
+      for (const tc of item.timecards) {
+        await db.execute(
+          `INSERT INTO paycheck_timecards
+            (paycheck_id, work_date, time_in, time_out, deduct_lunch, lunch_minutes, worked_minutes, notes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            paycheckId,
+            tc.work_date,
+            tc.time_in,
+            tc.time_out,
+            tc.deduct_lunch,
+            tc.lunch_minutes,
+            tc.worked_minutes,
+            tc.notes,
+          ]
+        );
+      }
+    }
+
     await advanceNextCheckNumber(db, input.bankAccountId, item.checkNumber);
 
     const ytdAfter = await getEmployeeYtdSummary(db, item.employeeId, taxYear);
@@ -562,4 +593,75 @@ export async function getPayRunPaychecks(
      ORDER BY p.id ASC`,
     [payRunId]
   );
+}
+
+export async function listPaycheckTimecards(
+  db: SqlDb,
+  paycheckId: number
+): Promise<PaycheckTimecard[]> {
+  return db.select<PaycheckTimecard[]>(
+    `SELECT * FROM paycheck_timecards
+     WHERE paycheck_id = $1
+     ORDER BY work_date ASC, id ASC`,
+    [paycheckId]
+  );
+}
+
+export interface LastEmployeeHours {
+  regularHoursHundredths: number;
+  overtimeHoursHundredths: number;
+}
+
+export async function getLastEmployeeHoursMap(
+  db: SqlDb,
+  payerProfileId: number
+): Promise<Record<number, LastEmployeeHours>> {
+  const latestRows = await db.select<{ employee_id: number; paycheck_id: number }[]>(
+    `SELECT p.employee_id, p.id AS paycheck_id
+     FROM paychecks p
+     JOIN pay_runs pr ON pr.id = p.pay_run_id
+     WHERE pr.payer_profile_id = $1
+       AND p.is_voided = 0
+       AND p.id = (
+         SELECT p2.id
+         FROM paychecks p2
+         JOIN pay_runs pr2 ON pr2.id = p2.pay_run_id
+         WHERE pr2.payer_profile_id = $1
+           AND p2.employee_id = p.employee_id
+           AND p2.is_voided = 0
+         ORDER BY p2.pay_date DESC, p2.id DESC
+         LIMIT 1
+       )`,
+    [payerProfileId]
+  );
+
+  const result: Record<number, LastEmployeeHours> = {};
+  for (const row of latestRows) {
+    const earnings = await db.select<
+      { label: string; code: string | null; hours_hundredths: number }[]
+    >(
+      `SELECT pe.label, et.code, pe.hours_hundredths
+       FROM paycheck_earnings pe
+       LEFT JOIN earning_types et ON et.id = pe.earning_type_id
+       WHERE pe.paycheck_id = $1`,
+      [row.paycheck_id]
+    );
+    let regularHoursHundredths = 0;
+    let overtimeHoursHundredths = 0;
+    for (const e of earnings) {
+      if (e.hours_hundredths <= 0) continue;
+      const isOt =
+        e.code === "OVERTIME" || e.label.trim().toLowerCase().includes("overtime");
+      if (isOt) {
+        overtimeHoursHundredths += e.hours_hundredths;
+      } else {
+        regularHoursHundredths += e.hours_hundredths;
+      }
+    }
+    result[row.employee_id] = {
+      regularHoursHundredths,
+      overtimeHoursHundredths,
+    };
+  }
+  return result;
 }

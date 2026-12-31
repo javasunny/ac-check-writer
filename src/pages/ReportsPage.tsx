@@ -2,13 +2,16 @@ import { useEffect, useState } from "react";
 import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
+import { SendCpaEmailModal } from "../components/SendCpaEmailModal";
 import { getDb } from "../db/client";
 import {
   get1099NecSummaryReport,
   getCheckRegisterReport,
+  getCpaMonthlySummaryReport,
   getEmployeeAnnualSummaryReport,
   getPayrollRegisterReport,
   getQuarterlyTaxSummaryReport,
+  type CpaMonthlySummaryResult,
   type EmployeeAnnualSummaryRow,
   type PayrollRegisterRow,
   type QuarterFilter,
@@ -19,29 +22,62 @@ import type { CheckRecord, CheckStatus, PayerProfile } from "../db/types";
 import { renderReportPdf, type ReportTableColumn } from "../pdf/reportRenderer";
 import { formatCurrency } from "../utils/amountToWords";
 import { exportCsvFile } from "../utils/csvExport";
+import type { CpaEmailTemplateVars } from "../utils/emailSettings";
 import { maskSsn } from "../utils/masking";
+import { buildCpaMonthlyXlsx, exportXlsxFile } from "../utils/xlsxExport";
 
 interface ReportsPageProps {
   activeProfile: PayerProfile;
 }
 
 type ReportTab =
+  | "cpa-monthly"
   | "payroll-register"
   | "employee-annual"
   | "quarterly-tax"
   | "vendor-1099"
   | "check-register";
 
+const MONTH_OPTIONS = [
+  { value: 1, label: "January" },
+  { value: 2, label: "February" },
+  { value: 3, label: "March" },
+  { value: 4, label: "April" },
+  { value: 5, label: "May" },
+  { value: 6, label: "June" },
+  { value: 7, label: "July" },
+  { value: 8, label: "August" },
+  { value: 9, label: "September" },
+  { value: 10, label: "October" },
+  { value: 11, label: "November" },
+  { value: 12, label: "December" },
+];
+
 export function ReportsPage({ activeProfile }: ReportsPageProps) {
   const [tab, setTab] = useState<ReportTab>(
-    activeProfile.type === "company" ? "payroll-register" : "check-register"
+    activeProfile.type === "company" ? "cpa-monthly" : "check-register"
   );
   const [taxYear, setTaxYear] = useState(new Date().getFullYear());
+  const [cpaMonth, setCpaMonth] = useState(new Date().getMonth() + 1);
   const [quarter, setQuarter] = useState<QuarterFilter>("all");
   const [startDate, setStartDate] = useState(`${new Date().getFullYear()}-01-01`);
   const [endDate, setEndDate] = useState(`${new Date().getFullYear()}-12-31`);
   const [statusFilter, setStatusFilter] = useState<CheckStatus | "all">("all");
 
+  const [cpaData, setCpaData] = useState<CpaMonthlySummaryResult>({
+    year: new Date().getFullYear(),
+    month: new Date().getMonth() + 1,
+    rows: [],
+    totals: {
+      paycheck_count: 0,
+      total_hours_hundredths: 0,
+      gross_cents: 0,
+      fica_cents: 0,
+      state_tax_cents: 0,
+      other_deductions_cents: 0,
+      net_cents: 0,
+    },
+  });
   const [payrollRows, setPayrollRows] = useState<PayrollRegisterRow[]>([]);
   const [annualRows, setAnnualRows] = useState<EmployeeAnnualSummaryRow[]>([]);
   const [quarterlyData, setQuarterlyData] = useState<QuarterlyTaxSummaryResult>({
@@ -58,6 +94,11 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     fileName: string;
     bytes: Uint8Array;
   } | null>(null);
+  const [emailModal, setEmailModal] = useState<{
+    templateVars: CpaEmailTemplateVars;
+    attachmentName: string;
+    attachmentBytes: Uint8Array;
+  } | null>(null);
 
   useEffect(() => {
     if (activeProfile.type === "personal" && tab !== "check-register") {
@@ -67,7 +108,11 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
 
   async function runReport() {
     const db = await getDb();
-    if (tab === "payroll-register") {
+    if (tab === "cpa-monthly") {
+      setCpaData(
+        await getCpaMonthlySummaryReport(db, activeProfile.id, taxYear, cpaMonth)
+      );
+    } else if (tab === "payroll-register") {
       setPayrollRows(
         await getPayrollRegisterReport(db, activeProfile.id, startDate, endDate)
       );
@@ -92,7 +137,60 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
 
   useEffect(() => {
     void runReport();
-  }, [activeProfile.id, tab, taxYear, quarter, startDate, endDate, statusFilter]);
+  }, [activeProfile.id, tab, taxYear, cpaMonth, quarter, startDate, endDate, statusFilter]);
+
+  function getCpaFileBase(): string {
+    return `cpa-monthly-summary-${taxYear}-${String(cpaMonth).padStart(2, "0")}`;
+  }
+
+  function buildCurrentCpaXlsx(): Uint8Array {
+    return buildCpaMonthlyXlsx({
+      companyName: activeProfile.name,
+      year: taxYear,
+      month: cpaMonth,
+      stateColumnLabel: activeProfile.state
+        ? `${activeProfile.state} Withholding (4.95%)`
+        : "State Withholding (4.95%)",
+      rows: cpaData.rows.map((r) => ({
+        employeeName: r.employee_name,
+        paycheckCount: r.paycheck_count,
+        totalHoursHundredths: r.total_hours_hundredths,
+        grossCents: r.gross_cents,
+        ficaCents: r.fica_cents,
+        stateTaxCents: r.state_tax_cents,
+        netCents: r.net_cents,
+      })),
+    });
+  }
+
+  async function handleExportXlsx() {
+    const bytes = buildCurrentCpaXlsx();
+    const dest = await exportXlsxFile(`${getCpaFileBase()}.xlsx`, bytes);
+    if (dest) {
+      toast.success(`Exported Excel: ${dest}`);
+    }
+  }
+
+  function handleOpenCpaEmail() {
+    const monthName =
+      MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label ?? String(cpaMonth);
+    const bytes = buildCurrentCpaXlsx();
+    setEmailModal({
+      templateVars: {
+        company: activeProfile.name,
+        month: monthName,
+        year: String(taxYear),
+        paychecks: String(cpaData.totals.paycheck_count),
+        hours: (cpaData.totals.total_hours_hundredths / 100).toFixed(2),
+        gross: formatCurrency(cpaData.totals.gross_cents),
+        fica: formatCurrency(cpaData.totals.fica_cents),
+        state_tax: formatCurrency(cpaData.totals.state_tax_cents),
+        net: formatCurrency(cpaData.totals.net_cents),
+      },
+      attachmentName: `${getCpaFileBase()}.xlsx`,
+      attachmentBytes: bytes,
+    });
+  }
 
   function getExportPayload(): {
     title: string;
@@ -102,6 +200,63 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     rows: string[][];
     footer: string;
   } {
+    if (tab === "cpa-monthly") {
+      const monthName =
+        MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label ?? String(cpaMonth);
+      const stateCol = activeProfile.state
+        ? `${activeProfile.state} Withholding`
+        : "State Withholding";
+      return {
+        title: `CPA Monthly Summary (${monthName} ${taxYear}) — ${activeProfile.name}`,
+        fileBase: getCpaFileBase(),
+        headers: [
+          "Employee Name",
+          "Paychecks",
+          "Total Hours",
+          "Gross Paid",
+          "FICA (7.65%)",
+          stateCol,
+          "Net Paid",
+        ],
+        columns: [
+          { header: "Employee Name", width: 170 },
+          { header: "Checks", width: 55, align: "right" },
+          { header: "Hours", width: 70, align: "right" },
+          { header: "Gross Paid", width: 100, align: "right" },
+          { header: "FICA (7.65%)", width: 100, align: "right" },
+          { header: stateCol, width: 115, align: "right" },
+          { header: "Net Paid", width: 100, align: "right" },
+        ],
+        rows: [
+          ...cpaData.rows.map((r) => [
+            r.employee_name,
+            String(r.paycheck_count),
+            (r.total_hours_hundredths / 100).toFixed(2),
+            formatCurrency(r.gross_cents),
+            formatCurrency(r.fica_cents),
+            formatCurrency(r.state_tax_cents),
+            formatCurrency(r.net_cents),
+          ]),
+          ...(cpaData.rows.length > 0
+            ? [
+                [
+                  "Total",
+                  String(cpaData.totals.paycheck_count),
+                  (cpaData.totals.total_hours_hundredths / 100).toFixed(2),
+                  formatCurrency(cpaData.totals.gross_cents),
+                  formatCurrency(cpaData.totals.fica_cents),
+                  formatCurrency(cpaData.totals.state_tax_cents),
+                  formatCurrency(cpaData.totals.net_cents),
+                ],
+              ]
+            : []),
+        ],
+        footer: `Paychecks: ${cpaData.totals.paycheck_count}   |   Gross: ${formatCurrency(
+          cpaData.totals.gross_cents
+        )}   |   Net: ${formatCurrency(cpaData.totals.net_cents)}`,
+      };
+    }
+
     if (tab === "payroll-register") {
       const activeGross = payrollRows
         .filter((r) => r.is_voided === 0)
@@ -274,20 +429,34 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
   return (
     <div className="page-stack">
       <div className="card">
-        <div className="card-header-row">
+        <div className="card-header-row" style={{ flexWrap: "wrap" }}>
           <div>
             <h1>Reports</h1>
             <p className="muted">
               Export payroll and check register summaries to CSV or PDF.
             </p>
           </div>
-          <div className="button-group">
+          <div className="button-group" style={{ flexWrap: "wrap" }}>
+            {tab === "cpa-monthly" && (
+              <>
+                <button type="button" className="btn" onClick={() => void handleExportXlsx()}>
+                  Export Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleOpenCpaEmail}
+                >
+                  Email to CPA
+                </button>
+              </>
+            )}
             <button type="button" className="btn" onClick={() => void handleExportCsv()}>
               Export CSV
             </button>
             <button
               type="button"
-              className="btn btn-primary"
+              className={tab === "cpa-monthly" ? "btn" : "btn btn-primary"}
               onClick={() => void handlePreviewPdf()}
             >
               Preview / Save PDF
@@ -298,6 +467,13 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
         <div className="tabs">
           {activeProfile.type === "company" && (
             <>
+              <button
+                type="button"
+                className={`tab-btn ${tab === "cpa-monthly" ? "active" : ""}`}
+                onClick={() => setTab("cpa-monthly")}
+              >
+                CPA Monthly Summary
+              </button>
               <button
                 type="button"
                 className={`tab-btn ${tab === "payroll-register" ? "active" : ""}`}
@@ -417,15 +593,33 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
               <option value="voided">Voided</option>
             </select>
           )}
-          {(tab === "employee-annual" || tab === "quarterly-tax" || tab === "vendor-1099") && (
+          {(tab === "cpa-monthly" ||
+            tab === "employee-annual" ||
+            tab === "quarterly-tax" ||
+            tab === "vendor-1099") && (
             <label className="inline-label">
-              Tax Year:{" "}
+              Year:{" "}
               <input
                 type="number"
                 className="year-input"
                 value={taxYear}
                 onChange={(e) => setTaxYear(Number.parseInt(e.target.value, 10) || new Date().getFullYear())}
               />
+            </label>
+          )}
+          {tab === "cpa-monthly" && (
+            <label className="inline-label">
+              Month:{" "}
+              <select
+                value={cpaMonth}
+                onChange={(e) => setCpaMonth(Number(e.target.value))}
+              >
+                {MONTH_OPTIONS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
             </label>
           )}
           {tab === "quarterly-tax" && (
@@ -443,6 +637,81 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
         </div>
 
         <div className="table-scroll">
+          {tab === "cpa-monthly" && (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Employee Name</th>
+                  <th className="num-col">Paychecks</th>
+                  <th className="num-col">Total Hours</th>
+                  <th className="num-col">Gross Paid</th>
+                  <th className="num-col">FICA (7.65%)</th>
+                  <th className="num-col">
+                    {activeProfile.state
+                      ? `${activeProfile.state} Withholding (4.95%)`
+                      : "State Withholding (4.95%)"}
+                  </th>
+                  <th className="num-col">Net Paid</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cpaData.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="muted">
+                      No finalized payroll checks found for{" "}
+                      {MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label} {taxYear}.
+                    </td>
+                  </tr>
+                ) : (
+                  <>
+                    {cpaData.rows.map((r) => (
+                      <tr key={r.employee_id}>
+                        <td>
+                          <strong>{r.employee_name}</strong>
+                        </td>
+                        <td className="num-col">{r.paycheck_count}</td>
+                        <td className="num-col">
+                          {(r.total_hours_hundredths / 100).toFixed(2)}
+                        </td>
+                        <td className="num-col">{formatCurrency(r.gross_cents)}</td>
+                        <td className="num-col">{formatCurrency(r.fica_cents)}</td>
+                        <td className="num-col">{formatCurrency(r.state_tax_cents)}</td>
+                        <td className="num-col">
+                          <strong>{formatCurrency(r.net_cents)}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="table-total-row">
+                      <td>
+                        <strong>Total</strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>{cpaData.totals.paycheck_count}</strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>
+                          {(cpaData.totals.total_hours_hundredths / 100).toFixed(2)}
+                        </strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(cpaData.totals.gross_cents)}</strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(cpaData.totals.fica_cents)}</strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(cpaData.totals.state_tax_cents)}</strong>
+                      </td>
+                      <td className="num-col">
+                        <strong>{formatCurrency(cpaData.totals.net_cents)}</strong>
+                      </td>
+                    </tr>
+                  </>
+                )}
+              </tbody>
+            </table>
+          )}
+
           {tab === "payroll-register" && (
             <table className="data-table">
               <thead>
@@ -659,6 +928,15 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
           fileName={pdfPreview.fileName}
           pdfBytes={pdfPreview.bytes}
           onClose={() => setPdfPreview(null)}
+        />
+      )}
+
+      {emailModal && (
+        <SendCpaEmailModal
+          templateVars={emailModal.templateVars}
+          attachmentName={emailModal.attachmentName}
+          attachmentBytes={emailModal.attachmentBytes}
+          onClose={() => setEmailModal(null)}
         />
       )}
     </div>

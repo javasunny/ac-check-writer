@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
+import { TimecardPanel } from "../components/TimecardPanel";
 import { getDb } from "../db/client";
 import {
   employeeFullName,
@@ -11,9 +12,11 @@ import {
 import {
   finalizePayRun,
   getEmployeeYtdSummary,
+  getLastEmployeeHoursMap,
   getSsWageBaseForYear,
   listPayRuns,
   type EmployeeYtdSummary,
+  type LastEmployeeHours,
   type PayRunSummary,
 } from "../db/payroll";
 import { listDeductionTypes, listEarningTypes } from "../db/payrollTemplates";
@@ -31,10 +34,19 @@ import type {
 import {
   checkSsWageBaseWarning,
   computePaycheck,
+  formatHoursHundredths,
   getDefaultPayrollDates,
   parseHoursToHundredths,
   type ComputedPaycheck,
 } from "../payroll/computePaycheck";
+import {
+  createEmptyTimecardDay,
+  enumeratePeriodDates,
+  evaluateTimecardDay,
+  formatMinutesToTime,
+  summarizeTimecard,
+  type TimecardDayDraft,
+} from "../payroll/timecard";
 import { loadMicrFontBytes } from "../pdf/checkRenderer";
 import { getLayoutsForProfileType } from "../pdf/layouts";
 import { renderPayrollChecksPdf } from "../pdf/payrollRenderer";
@@ -63,6 +75,7 @@ interface PaycheckDraft {
   memo: string;
   deductions: PaycheckDraftDeduction[];
   ytdBefore: EmployeeYtdSummary | null;
+  timecardDays: TimecardDayDraft[];
 }
 
 export function PayrollPage({ activeProfile }: PayrollPageProps) {
@@ -80,6 +93,7 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
   const [earningTypes, setEarningTypes] = useState<EarningType[]>([]);
   const [deductionTypes, setDeductionTypes] = useState<DeductionType[]>([]);
   const [drafts, setDrafts] = useState<PaycheckDraft[]>([]);
+  const [lastHoursMap, setLastHoursMap] = useState<Record<number, LastEmployeeHours>>({});
   const [ssWageBaseCents, setSsWageBaseCents] = useState(18_450_000);
   const [history, setHistory] = useState<PayRunSummary[]>([]);
 
@@ -97,13 +111,14 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
 
   async function loadInitial() {
     const db = await getDb();
-    const [banks, earns, deds, emps, runs, ssBase] = await Promise.all([
+    const [banks, earns, deds, emps, runs, ssBase, lastHours] = await Promise.all([
       listBankAccounts(db, activeProfile.id),
       listEarningTypes(db, activeProfile.id, false),
       listDeductionTypes(db, activeProfile.id, false),
       listEmployees(db, activeProfile.id, true),
       listPayRuns(db, activeProfile.id),
       getSsWageBaseForYear(db, taxYear),
+      getLastEmployeeHoursMap(db, activeProfile.id),
     ]);
 
     setBankAccounts(banks);
@@ -113,7 +128,9 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
     setDeductionTypes(deds);
     setHistory(runs);
     setSsWageBaseCents(ssBase);
+    setLastHoursMap(lastHours);
 
+    const periodDates = enumeratePeriodDates(periodStart, periodEnd);
     const built: PaycheckDraft[] = [];
     for (const emp of emps) {
       const [defaults, ytd] = await Promise.all([
@@ -121,29 +138,77 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         getEmployeeYtdSummary(db, emp.id, taxYear),
       ]);
       const dedRows: PaycheckDraftDeduction[] = deds.map((dt) => {
-        const def = defaults.find((d) => d.deduction_type_id === dt.id && d.is_enabled === 1);
+        const saved = defaults.find((d) => d.deduction_type_id === dt.id);
+        if (saved) {
+          if (saved.is_enabled === 1) {
+            return {
+              deductionTypeId: dt.id,
+              label: dt.name,
+              calcMode: saved.calc_mode,
+              fixedAmount: (saved.fixed_amount_cents / 100).toFixed(2),
+              ratePercent: (saved.rate_bp / 100).toFixed(2),
+            };
+          }
+          return {
+            deductionTypeId: dt.id,
+            label: dt.name,
+            calcMode: saved.calc_mode,
+            fixedAmount: "0.00",
+            ratePercent: "0.00",
+          };
+        }
+        if (dt.default_rate_bp > 0) {
+          return {
+            deductionTypeId: dt.id,
+            label: dt.name,
+            calcMode: "percent",
+            fixedAmount: "0.00",
+            ratePercent: (dt.default_rate_bp / 100).toFixed(2),
+          };
+        }
         return {
           deductionTypeId: dt.id,
           label: dt.name,
-          calcMode: def?.calc_mode ?? "fixed",
-          fixedAmount: def ? (def.fixed_amount_cents / 100).toFixed(2) : "0.00",
-          ratePercent: def ? (def.rate_bp / 100).toFixed(2) : "0.00",
+          calcMode: "fixed",
+          fixedAmount: "0.00",
+          ratePercent: "0.00",
         };
       });
+      const defaultRegular =
+        emp.pay_type === "hourly"
+          ? emp.pay_frequency === "biweekly"
+            ? "80"
+            : "0"
+          : "0";
       built.push({
         employee: emp,
         selected: true,
-        regularHours: emp.pay_type === "hourly" ? "80" : "0",
+        regularHours: defaultRegular,
         overtimeHours: "0",
         bonusLabel: "Bonus",
         bonusAmount: "0.00",
         memo: "",
         deductions: dedRows,
         ytdBefore: ytd,
+        timecardDays: periodDates.map(createEmptyTimecardDay),
       });
     }
     setDrafts(built);
   }
+
+  useEffect(() => {
+    const dates = enumeratePeriodDates(periodStart, periodEnd);
+    if (dates.length === 0) return;
+    setDrafts((prev) =>
+      prev.map((d) => {
+        const existing = new Map(d.timecardDays.map((t) => [t.workDate, t]));
+        return {
+          ...d,
+          timecardDays: dates.map((dt) => existing.get(dt) ?? createEmptyTimecardDay(dt)),
+        };
+      })
+    );
+  }, [periodStart, periodEnd]);
 
   useEffect(() => {
     setLayoutKey(
@@ -222,6 +287,13 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
           ...d,
           deductions: d.deductions.map((row) => {
             const dt = deductionTypes.find((t) => t.id === row.deductionTypeId);
+            if (dt && dt.default_rate_bp > 0) {
+              return {
+                ...row,
+                calcMode: "percent",
+                ratePercent: (dt.default_rate_bp / 100).toFixed(2),
+              };
+            }
             if (dt?.code === "SS_TAX") {
               return { ...row, calcMode: "percent", ratePercent: "6.20" };
             }
@@ -254,6 +326,19 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         setError(`${employeeFullName(d.employee)}: ${evalRes.error}`);
         return;
       }
+      const nonEmptyTimecards = d.timecardDays
+        .map(evaluateTimecardDay)
+        .filter((tc) => tc.timeIn.trim() || tc.timeOut.trim() || tc.workedMinutes > 0)
+        .map((tc) => ({
+          work_date: tc.workDate,
+          time_in: tc.inMinutes !== null ? formatMinutesToTime(tc.inMinutes) : tc.timeIn.trim(),
+          time_out: tc.outMinutes !== null ? formatMinutesToTime(tc.outMinutes) : tc.timeOut.trim(),
+          deduct_lunch: (tc.deductLunch ? 1 : 0) as 0 | 1,
+          lunch_minutes: tc.deductLunch ? 30 : 0,
+          worked_minutes: tc.workedMinutes,
+          notes: tc.notes || tc.ocrWarning || "",
+        }));
+
       items.push({
         employeeId: d.employee.id,
         employeeName: employeeFullName(d.employee),
@@ -261,6 +346,7 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         checkNumber: String(startNo + i),
         memo: d.memo,
         computed: evalRes.computed,
+        timecards: nonEmptyTimecards,
       });
     }
 
@@ -528,17 +614,73 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
                           : `Salary ${formatCurrency(d.employee.annual_salary_cents)}/yr (${d.employee.pay_frequency})`}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => applyFicaToDraft(d.employee.id)}
-                    >
-                      Calc SS 6.2% &amp; Med 1.45%
-                    </button>
+                    <div className="button-group" style={{ flexWrap: "wrap" }}>
+                      {d.employee.pay_type === "hourly" && lastHoursMap[d.employee.id] && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            const last = lastHoursMap[d.employee.id];
+                            setDrafts((prev) =>
+                              prev.map((row) =>
+                                row.employee.id === d.employee.id
+                                  ? {
+                                      ...row,
+                                      regularHours: formatHoursHundredths(
+                                        last.regularHoursHundredths
+                                      ),
+                                      overtimeHours: formatHoursHundredths(
+                                        last.overtimeHoursHundredths
+                                      ),
+                                    }
+                                  : row
+                              )
+                            );
+                          }}
+                        >
+                          Copy Last Hours
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => applyFicaToDraft(d.employee.id)}
+                      >
+                        Apply Default Rates
+                      </button>
+                    </div>
                   </div>
 
                   {ev.ssWarning && <div className="banner banner-warn">{ev.ssWarning}</div>}
                   {ev.error && <div className="banner banner-error">{ev.error}</div>}
+
+                  {d.employee.pay_type === "hourly" && (
+                    <TimecardPanel
+                      employeeName={employeeFullName(d.employee)}
+                      periodStart={periodStart}
+                      periodEnd={periodEnd}
+                      days={d.timecardDays}
+                      onChange={(nextDays) => {
+                        const tcSummary = summarizeTimecard(nextDays);
+                        setDrafts((prev) =>
+                          prev.map((r) =>
+                            r.employee.id === d.employee.id
+                              ? {
+                                  ...r,
+                                  timecardDays: nextDays,
+                                  regularHours: formatHoursHundredths(
+                                    tcSummary.regularHundredths
+                                  ),
+                                  overtimeHours: formatHoursHundredths(
+                                    tcSummary.overtimeHundredths
+                                  ),
+                                }
+                              : r
+                          )
+                        );
+                      }}
+                    />
+                  )}
 
                   <div className="form-grid">
                     {d.employee.pay_type === "hourly" && (

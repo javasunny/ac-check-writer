@@ -37,7 +37,7 @@ import {
   formatCurrencyInput,
   formatUsPhone,
 } from "../utils/formatters";
-import { loadSignatureImage } from "../utils/signatureFile";
+import { isImageDataUrl, loadSignatureImage } from "../utils/signatureFile";
 
 export interface DuplicateCheckDraft {
   bankAccountId: number;
@@ -685,7 +685,17 @@ export function WriteCheckPage({
                 </div>
               )}
               <div className="check-signature-line">
-                {activeProfile.signature_path ? "Signature image attached" : ""}
+                {isImageDataUrl(activeProfile.signature_path) ? (
+                  <img
+                    className="check-signature-img"
+                    src={activeProfile.signature_path}
+                    alt="Authorized signature"
+                  />
+                ) : activeProfile.signature_path ? (
+                  "Signature image attached"
+                ) : (
+                  ""
+                )}
               </div>
               <div className="check-signature-caption">AUTHORIZED SIGNATURE</div>
             </div>

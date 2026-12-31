@@ -22,6 +22,7 @@ import {
   listEarningTypes,
   toggleDeductionTypeActive,
   toggleEarningTypeActive,
+  updateDeductionTypeDefaultRate,
 } from "../db/payrollTemplates";
 import type {
   CalcMode,
@@ -121,6 +122,7 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
   const [newDedName, setNewDedName] = useState("");
   const [newDedCat, setNewDedCat] = useState<DeductionCategory>("tax");
   const [newDedRate, setNewDedRate] = useState("0");
+  const [templateRateDrafts, setTemplateRateDrafts] = useState<Record<number, string>>({});
 
   const { toast } = useFeedback();
   const [error, setError] = useState<string | null>(null);
@@ -335,6 +337,14 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
     setDedDrafts((prev) =>
       prev.map((d) => {
         const dt = deductionTypes.find((t) => t.id === d.deduction_type_id);
+        if (dt && dt.default_rate_bp > 0) {
+          return {
+            ...d,
+            is_enabled: true,
+            calc_mode: "percent",
+            rate_percent: (dt.default_rate_bp / 100).toFixed(2),
+          };
+        }
         if (dt?.code === "SS_TAX") {
           return { ...d, is_enabled: true, calc_mode: "percent", rate_percent: "6.20" };
         }
@@ -344,6 +354,39 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
         return d;
       })
     );
+  }
+
+  async function saveTemplateDefaultRate(dt: DeductionType, rawValue: string) {
+    const cleaned = rawValue.trim();
+    const parsed = cleaned === "" ? 0 : Number.parseFloat(cleaned);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      toast.error("Default rate must be between 0% and 100%.");
+      setTemplateRateDrafts((prev) => ({
+        ...prev,
+        [dt.id]: (dt.default_rate_bp / 100).toFixed(2),
+      }));
+      return;
+    }
+    const nextBp = Math.round(parsed * 100);
+    if (nextBp === dt.default_rate_bp) {
+      setTemplateRateDrafts((prev) => ({
+        ...prev,
+        [dt.id]: (dt.default_rate_bp / 100).toFixed(2),
+      }));
+      return;
+    }
+    try {
+      const db = await getDb();
+      await updateDeductionTypeDefaultRate(db, dt.id, nextBp);
+      setTemplateRateDrafts((prev) => ({
+        ...prev,
+        [dt.id]: (nextBp / 100).toFixed(2),
+      }));
+      await reloadAll();
+      toast.success(`Updated default rate for ${dt.name} to ${(nextBp / 100).toFixed(2)}%.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function handleSaveOpeningYtd() {
@@ -595,35 +638,66 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
 
             <div>
               <h3>Deduction Templates</h3>
+              <p className="muted small" style={{ marginBottom: 8 }}>
+                Edit company default rates (%) or hide unused items from Payroll.
+              </p>
               <ul className="template-list">
-                {deductionTypes.map((dt) => (
-                  <li key={dt.id}>
-                    <span>
-                      {dt.name}{" "}
-                      <span className="muted small">
-                        ({dt.category}
-                        {dt.default_rate_bp > 0
-                          ? `, ${(dt.default_rate_bp / 100).toFixed(2)}%`
-                          : ""}
-                        )
-                      </span>{" "}
-                      {dt.is_system === 1 && <span className="badge">System</span>}
-                    </span>
-                    {dt.is_system === 0 && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={async () => {
-                          const db = await getDb();
-                          await toggleDeductionTypeActive(db, dt.id, dt.is_active === 0);
-                          await reloadAll();
-                        }}
-                      >
-                        {dt.is_active ? "Disable" : "Enable"}
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {deductionTypes.map((dt) => {
+                  const rateVal =
+                    templateRateDrafts[dt.id] ?? (dt.default_rate_bp / 100).toFixed(2);
+                  return (
+                    <li
+                      key={dt.id}
+                      className={dt.is_active === 0 ? "template-item-inactive" : ""}
+                    >
+                      <span className="template-item-label">
+                        <strong>{dt.name}</strong>{" "}
+                        <span className="muted small">({dt.category})</span>{" "}
+                        {dt.is_system === 1 && <span className="badge">System</span>}
+                        {dt.is_active === 0 && (
+                          <span className="badge badge-muted">Hidden</span>
+                        )}
+                      </span>
+                      <div className="template-row-controls">
+                        <label className="template-rate-wrap" title={`Default rate (%) for ${dt.name}`}>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            className="template-rate-input"
+                            aria-label={`Default rate for ${dt.name}`}
+                            value={rateVal}
+                            onChange={(e) =>
+                              setTemplateRateDrafts((prev) => ({
+                                ...prev,
+                                [dt.id]: e.target.value,
+                              }))
+                            }
+                            onBlur={(e) => void saveTemplateDefaultRate(dt, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void saveTemplateDefaultRate(dt, e.currentTarget.value);
+                                e.currentTarget.blur();
+                              }
+                            }}
+                          />
+                          <span className="muted small">%</span>
+                        </label>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={async () => {
+                            const db = await getDb();
+                            await toggleDeductionTypeActive(db, dt.id, dt.is_active === 0);
+                            await reloadAll();
+                          }}
+                        >
+                          {dt.is_active ? "Hide" : "Show"}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
               <div
                 className="form-grid"
@@ -1021,7 +1095,7 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
                   className="btn btn-sm"
                   onClick={applyStatutoryFica}
                 >
-                  Apply SS 6.2% + Medicare 1.45%
+                  Apply Company Default Rates
                 </button>
               </div>
 

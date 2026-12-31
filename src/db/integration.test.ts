@@ -16,9 +16,16 @@ import { createPayee, listPayees } from "./payees";
 import {
   finalizePayRun,
   getEmployeeYtdSummary,
+  getLastEmployeeHoursMap,
   getPayrollCheckRenderData,
+  listPaycheckTimecards,
 } from "./payroll";
-import { listDeductionTypes, listEarningTypes } from "./payrollTemplates";
+import {
+  listDeductionTypes,
+  listEarningTypes,
+  toggleDeductionTypeActive,
+  updateDeductionTypeDefaultRate,
+} from "./payrollTemplates";
 import { createPayerProfile, listBankAccounts } from "./profiles";
 import {
   listChecks,
@@ -28,6 +35,7 @@ import {
 } from "./register";
 import {
   get1099NecSummaryReport,
+  getCpaMonthlySummaryReport,
   getQuarterlyTaxSummaryReport,
 } from "./reports";
 
@@ -46,6 +54,10 @@ const initialSql = [
   ),
   readFileSync(
     resolve(process.cwd(), "src-tauri/migrations/0004_categories_and_1099.sql"),
+    "utf-8"
+  ),
+  readFileSync(
+    resolve(process.cwd(), "src-tauri/migrations/0005_timecards.sql"),
     "utf-8"
   ),
 ].join("\n");
@@ -319,5 +331,198 @@ describe("end-to-end SQLite integration", () => {
     expect(necRows[0].tax_id).toBe("12-3456789");
     expect(necRows[0].total_cents).toBe(75000);
     expect(necRows[0].meets_threshold).toBe(true);
+  });
+
+  it("persists timecards, copies last hours, and builds CPA monthly summary", async () => {
+    const db = await createMemorySqliteDb({ initialSql, wasmBinary });
+    const profileId = await createPayerProfile(
+      db,
+      {
+        type: "company",
+        name: "AC Group Test",
+        address_line1: "1 Main St",
+        address_line2: "",
+        city: "Chicago",
+        state: "IL",
+        zip: "60601",
+        phone: "",
+        default_layout: "check-top",
+        offset_x_pt: 0,
+        offset_y_pt: 0,
+        signature_path: null,
+        logo_path: null,
+        void_after_days: 180,
+      },
+      {
+        bank_name: "Chase",
+        bank_address: "",
+        routing_number: "021000021",
+        fractional_number: "",
+        account_number: "12345678",
+        next_check_number: 5001,
+      }
+    );
+
+    const banks = await listBankAccounts(db, profileId);
+    const earns = await listEarningTypes(db, profileId);
+    const deds = await listDeductionTypes(db, profileId);
+    const regId = earns.find((e) => e.code === "REGULAR")!.id;
+    const otId = earns.find((e) => e.code === "OVERTIME")!.id;
+    const ssId = deds.find((d) => d.code === "SS_TAX")!.id;
+    const medId = deds.find((d) => d.code === "MEDICARE")!.id;
+    const stateId = deds.find((d) => d.code === "STATE_TAX")!.id;
+
+    const empId = await createEmployee(db, profileId, {
+      first_name: "Fany",
+      last_name: "Espinosa",
+      address_line1: "",
+      address_line2: "",
+      city: "Chicago",
+      state: "IL",
+      zip: "60601",
+      ssn: "111-11-1111",
+      pay_frequency: "weekly",
+      pay_type: "hourly",
+      hourly_rate_cents: 1800,
+      annual_salary_cents: 0,
+      overtime_multiplier_bp: 15000,
+      is_active: 1,
+    });
+
+    const mkComputed = (regH: number, otH: number) =>
+      computePaycheck({
+        payType: "hourly",
+        payFrequency: "weekly",
+        hourlyRateCents: 1800,
+        annualSalaryCents: 0,
+        overtimeMultiplierBp: 15000,
+        regularHoursHundredths: regH,
+        overtimeHoursHundredths: otH,
+        regularEarningTypeId: regId,
+        overtimeEarningTypeId: otId,
+        extraEarnings: [],
+        deductions: [
+          { deductionTypeId: ssId, label: "Social Security", calcMode: "percent", fixedAmountCents: 0, rateBp: 620 },
+          { deductionTypeId: medId, label: "Medicare", calcMode: "percent", fixedAmountCents: 0, rateBp: 145 },
+          { deductionTypeId: stateId, label: "State Tax", calcMode: "percent", fixedAmountCents: 0, rateBp: 495 },
+        ],
+      });
+
+    const run1 = await finalizePayRun(db, {
+      payerProfileId: profileId,
+      bankAccountId: banks[0].id,
+      periodStart: "2026-08-02",
+      periodEnd: "2026-08-08",
+      payDate: "2026-08-14",
+      layoutKey: "check-top",
+      printMode: "blank",
+      items: [
+        {
+          employeeId: empId,
+          employeeName: "Fany Espinosa",
+          checkNumber: "5001",
+          memo: "",
+          computed: mkComputed(2800, 0),
+          timecards: [
+            {
+              work_date: "2026-08-03",
+              time_in: "8:00 AM",
+              time_out: "3:30 PM",
+              deduct_lunch: 1,
+              lunch_minutes: 30,
+              worked_minutes: 420,
+              notes: "",
+            },
+          ],
+        },
+      ],
+    });
+
+    const savedTcs = await listPaycheckTimecards(db, run1.paychecks[0].paycheckId);
+    expect(savedTcs).toHaveLength(1);
+    expect(savedTcs[0].worked_minutes).toBe(420);
+    expect(savedTcs[0].deduct_lunch).toBe(1);
+
+    const run2 = await finalizePayRun(db, {
+      payerProfileId: profileId,
+      bankAccountId: banks[0].id,
+      periodStart: "2026-08-09",
+      periodEnd: "2026-08-15",
+      payDate: "2026-08-21",
+      layoutKey: "check-top",
+      printMode: "blank",
+      items: [
+        {
+          employeeId: empId,
+          employeeName: "Fany Espinosa",
+          checkNumber: "5002",
+          memo: "",
+          computed: mkComputed(2500, 100),
+        },
+      ],
+    });
+
+    // Add a voided paycheck in August to confirm CPA summary excludes it
+    const runVoid = await finalizePayRun(db, {
+      payerProfileId: profileId,
+      bankAccountId: banks[0].id,
+      periodStart: "2026-08-16",
+      periodEnd: "2026-08-22",
+      payDate: "2026-08-28",
+      layoutKey: "check-top",
+      printMode: "blank",
+      items: [
+        {
+          employeeId: empId,
+          employeeName: "Fany Espinosa",
+          checkNumber: "5003",
+          memo: "",
+          computed: mkComputed(2000, 0),
+        },
+      ],
+    });
+    await voidCheck(db, {
+      checkId: runVoid.paychecks[0].checkId,
+      reason: "duplicate",
+    });
+
+    const lastHours = await getLastEmployeeHoursMap(db, profileId);
+    expect(lastHours[empId]).toEqual({
+      regularHoursHundredths: 2500,
+      overtimeHoursHundredths: 100,
+    });
+    expect(run2.paychecks).toHaveLength(1);
+
+    const cpa = await getCpaMonthlySummaryReport(db, profileId, 2026, 8);
+    expect(cpa.rows).toHaveLength(1);
+    const row = cpa.rows[0];
+    expect(row.employee_name).toBe("Fany Espinosa");
+    expect(row.paycheck_count).toBe(2);
+    expect(row.total_hours_hundredths).toBe(5400); // 28 + 25 + 1
+    // Gross: 28*$18 = $504.00 (50400) + 25*$18 + 1*$27 = $477.00 (47700) = $981.00 (98100)
+    expect(row.gross_cents).toBe(98100);
+    // Combined FICA (SS + Medicare)
+    const expectedFica =
+      mkComputed(2800, 0).deductions.slice(0, 2).reduce((s, d) => s + d.amountCents, 0) +
+      mkComputed(2500, 100).deductions.slice(0, 2).reduce((s, d) => s + d.amountCents, 0);
+    expect(row.fica_cents).toBe(expectedFica);
+    expect(cpa.totals.gross_cents).toBe(98100);
+    expect(cpa.totals.paycheck_count).toBe(2);
+
+    // Verify system deduction templates allow editing default rate & hiding
+    await updateDeductionTypeDefaultRate(db, stateId, 495);
+    const localDed = deds.find((d) => d.code === "LOCAL_TAX")!;
+    const k401Ded = deds.find((d) => d.code === "401K")!;
+    await toggleDeductionTypeActive(db, localDed.id, false);
+    await toggleDeductionTypeActive(db, k401Ded.id, false);
+
+    const activeDeds = await listDeductionTypes(db, profileId, false);
+    expect(activeDeds.find((d) => d.id === stateId)?.default_rate_bp).toBe(495);
+    expect(activeDeds.find((d) => d.id === localDed.id)).toBeUndefined();
+    expect(activeDeds.find((d) => d.id === k401Ded.id)).toBeUndefined();
+
+    const allDeds = await listDeductionTypes(db, profileId, true);
+    expect(allDeds.find((d) => d.id === localDed.id)?.is_active).toBe(0);
+    expect(allDeds.find((d) => d.id === k401Ded.id)?.is_active).toBe(0);
   });
 });
