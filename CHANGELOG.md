@@ -11,10 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Open-source governance files: MIT `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, and `docs/RELEASING.md`.
 - GitHub issue templates, pull request template, and Dependabot configuration.
 - `.editorconfig`, test-file TypeScript typechecking, and Rust CI checks (`cargo check`, `cargo clippy`, `cargo test`).
+- Rust unit tests for `src-tauri/src/email.rs` and `src-tauri/src/lan_upload.rs`.
 
 ### Changed
 - Updated `README.md` with badges, up-to-date feature list, build-from-source guidance, and disclaimer.
 - Updated `AGENTS.md` with Rust verification, changelog/docs hygiene, third-party licensing, and component-size guardrails.
+
+### Security
+- Tightened the Tauri webview Content Security Policy in `src-tauri/tauri.conf.json` (replacing `csp: null`) and documented it in `SECURITY.md`.
 
 ## [0.1.2] - 2027-01-01
 

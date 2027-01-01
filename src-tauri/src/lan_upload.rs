@@ -570,3 +570,119 @@ pub fn stop_lan_upload_session(token: Option<String>) -> Result<(), String> {
     stop_existing_session(token.as_deref());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_usable_lan_ipv4_filters_non_lan_and_fake_ip_ranges() {
+        for rejected in [
+            "127.0.0.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "198.18.0.1",
+            "198.19.255.254",
+        ] {
+            let ip: Ipv4Addr = rejected.parse().unwrap();
+            assert!(!is_usable_lan_ipv4(ip), "expected {rejected} to be rejected");
+        }
+
+        for accepted in ["192.168.1.10", "10.0.0.5", "172.16.0.1", "198.20.0.1"] {
+            let ip: Ipv4Addr = accepted.parse().unwrap();
+            assert!(is_usable_lan_ipv4(ip), "expected {accepted} to be accepted");
+        }
+    }
+
+    #[test]
+    fn is_rfc1918_private_matches_exact_private_blocks() {
+        for private in ["10.0.0.1", "192.168.0.1", "172.16.0.1", "172.31.255.254"] {
+            let ip: Ipv4Addr = private.parse().unwrap();
+            assert!(is_rfc1918_private(ip), "expected {private} to be private");
+        }
+
+        for non_private in ["172.15.0.1", "172.32.0.1", "8.8.8.8"] {
+            let ip: Ipv4Addr = non_private.parse().unwrap();
+            assert!(
+                !is_rfc1918_private(ip),
+                "expected {non_private} to not be private"
+            );
+        }
+    }
+
+    #[test]
+    fn push_unique_ip_skips_unusable_and_deduplicates() {
+        let mut ips = Vec::new();
+        push_unique_ip(&mut ips, "127.0.0.1".parse().unwrap());
+        push_unique_ip(&mut ips, "198.18.0.10".parse().unwrap());
+        push_unique_ip(&mut ips, "192.168.1.20".parse().unwrap());
+        push_unique_ip(&mut ips, "192.168.1.20".parse().unwrap());
+        push_unique_ip(&mut ips, "10.0.0.2".parse().unwrap());
+        assert_eq!(ips, vec!["192.168.1.20", "10.0.0.2"]);
+    }
+
+    #[test]
+    fn generate_token_returns_distinct_32_char_lowercase_hex() {
+        let t1 = generate_token();
+        let t2 = generate_token();
+        assert_eq!(t1.len(), 32);
+        assert_eq!(t2.len(), 32);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(t2.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn build_mobile_html_contains_upload_endpoint_and_file_input() {
+        let token = "abcdef0123456789abcdef0123456789";
+        let html = build_mobile_html(token);
+        assert!(html.contains(&format!("/u/{token}/upload")));
+        assert!(html.contains(r#"type="file""#));
+    }
+
+    #[test]
+    fn timecard_photo_payload_deserializes_camel_case_json() {
+        let json = r#"{"fileName":"card.jpg","mime":"image/jpeg","dataBase64":"YWJj"}"#;
+        let payload: TimecardPhotoPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.file_name, "card.jpg");
+        assert_eq!(payload.mime, "image/jpeg");
+        assert_eq!(payload.data_base64, "YWJj");
+    }
+
+    #[test]
+    fn stop_existing_session_respects_token_matching() {
+        // Keep all SESSION_STATE checks in one test to avoid races between parallel tests.
+        let flag1 = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = session_mutex().lock().unwrap();
+            *guard = Some(ActiveSession {
+                token: "tok-a".to_string(),
+                stop_flag: Arc::clone(&flag1),
+            });
+        }
+
+        // Wrong token leaves session active
+        stop_existing_session(Some("tok-wrong"));
+        assert!(!flag1.load(Ordering::SeqCst));
+        assert!(session_mutex().lock().unwrap().is_some());
+
+        // Matching token stops and clears session
+        stop_existing_session(Some("tok-a"));
+        assert!(flag1.load(Ordering::SeqCst));
+        assert!(session_mutex().lock().unwrap().is_none());
+
+        // Passing None stops any active session
+        let flag2 = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = session_mutex().lock().unwrap();
+            *guard = Some(ActiveSession {
+                token: "tok-b".to_string(),
+                stop_flag: Arc::clone(&flag2),
+            });
+        }
+        stop_existing_session(None);
+        assert!(flag2.load(Ordering::SeqCst));
+        assert!(session_mutex().lock().unwrap().is_none());
+    }
+}

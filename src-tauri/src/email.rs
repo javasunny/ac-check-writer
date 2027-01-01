@@ -367,3 +367,130 @@ pub async fn draft_email_in_mail_app(
     .await
     .map_err(|e| format!("Mail app task failed: {e}"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_smtp_input() -> SendSmtpEmailInput {
+        SendSmtpEmailInput {
+            host: "smtp.example.com".to_string(),
+            port: 587,
+            security: "starttls".to_string(),
+            username: String::new(),
+            password: String::new(),
+            from_email: "sender@example.com".to_string(),
+            from_name: "AC Check Writer".to_string(),
+            to_email: "cpa@example.com".to_string(),
+            cc_email: String::new(),
+            subject: "Quarterly Report".to_string(),
+            body: "See attached.".to_string(),
+            attachment_name: "report.xlsx".to_string(),
+            attachment_bytes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn base64_encode_wrapped_handles_empty_padding_and_wrapping() {
+        assert_eq!(base64_encode_wrapped(b""), "");
+        assert_eq!(base64_encode_wrapped(b"a"), "YQ==\r\n");
+        assert_eq!(base64_encode_wrapped(b"ab"), "YWI=\r\n");
+        assert_eq!(base64_encode_wrapped(b"abc"), "YWJj\r\n");
+
+        // 60 bytes encodes to 80 base64 characters -> wraps at 76 columns + 4 remaining
+        let input = vec![b'x'; 60];
+        let encoded = base64_encode_wrapped(&input);
+        let lines: Vec<&str> = encoded.split("\r\n").collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].len(), 76);
+        assert_eq!(lines[1].len(), 4);
+        assert_eq!(lines[2], "");
+    }
+
+    #[test]
+    fn sanitize_header_strips_crlf_and_trims() {
+        assert_eq!(
+            sanitize_header("  Hello\r\nBcc: attacker@evil.example \n"),
+            "Hello  Bcc: attacker@evil.example"
+        );
+    }
+
+    #[test]
+    fn sanitize_filename_strips_traversal_and_invalid_chars() {
+        assert_eq!(sanitize_filename("../../secret.pdf"), "secret.pdf");
+        assert_eq!(sanitize_filename("Q1 report (final)?.xlsx"), "Q1 report _final__.xlsx");
+        assert_eq!(sanitize_filename(""), "attachment.xlsx");
+        assert_eq!(sanitize_filename("."), "attachment.xlsx");
+        assert_eq!(sanitize_filename(".."), "attachment.xlsx");
+    }
+
+    #[test]
+    fn escape_curl_config_value_escapes_backslashes_and_quotes() {
+        assert_eq!(
+            escape_curl_config_value(r#"user\"pass\n"#),
+            r#"user\\\"pass\\n"#
+        );
+    }
+
+    #[test]
+    fn mime_type_for_filename_matches_known_extensions() {
+        assert_eq!(
+            mime_type_for_filename("report.xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            mime_type_for_filename("REPORT.XLSX"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(mime_type_for_filename("checks.csv"), "text/csv; charset=utf-8");
+        assert_eq!(mime_type_for_filename("stub.pdf"), "application/pdf");
+        assert_eq!(
+            mime_type_for_filename("archive.bin"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn send_smtp_email_blocking_rejects_missing_required_fields() {
+        let mut empty_host = sample_smtp_input();
+        empty_host.host = "  \r\n ".to_string();
+        assert!(send_smtp_email_blocking(empty_host).is_err());
+
+        let mut zero_port = sample_smtp_input();
+        zero_port.port = 0;
+        assert!(send_smtp_email_blocking(zero_port).is_err());
+
+        let mut empty_from = sample_smtp_input();
+        empty_from.from_email = " ".to_string();
+        assert!(send_smtp_email_blocking(empty_from).is_err());
+
+        let mut empty_to = sample_smtp_input();
+        empty_to.to_email = "\n".to_string();
+        assert!(send_smtp_email_blocking(empty_to).is_err());
+    }
+
+    #[test]
+    fn temp_file_guard_removes_file_on_drop() {
+        let path = std::env::temp_dir().join(format!(
+            "ac-check-writer-email-guard-{}-{}.tmp",
+            std::process::id(),
+            unique_stamp()
+        ));
+        fs::write(&path, b"temp").expect("should create temp file");
+        assert!(path.exists());
+        {
+            let _guard = TempFileGuard(path.clone());
+            assert!(path.exists());
+        }
+        assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn escape_applescript_string_escapes_backslashes_and_quotes() {
+        assert_eq!(
+            escape_applescript_string(r#"Say "hi" \ bye"#),
+            r#"Say \"hi\" \\ bye"#
+        );
+    }
+}

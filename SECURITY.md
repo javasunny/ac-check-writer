@@ -32,6 +32,7 @@ AC Check Writer is designed as a **local-first desktop application**:
   - **CPA Email Delivery:** Only connects out when you explicitly send or test an email using your configured SMTP server or macOS `Mail.app`.
   - **Timecard AI OCR:** Only sends uploaded timecard images to an external API when you explicitly configure and invoke OCR.
 - **Optional Temporary LAN Upload Server:** The phone QR-scan timecard feature starts a short-lived local-network HTTP server (`src-tauri/src/lan_upload.rs`) only while the scan modal is open. Use it only on trusted local networks.
+- **Desktop Webview Content Security Policy (CSP):** The Tauri window enforces a restrictive CSP in `src-tauri/tauri.conf.json` (`script-src 'self'`, `base-uri 'self'`, `form-action 'self'`, and restricted `frame-src`/`object-src`/`connect-src` directives) to block remote or inline script execution while allowing local `blob:` PDF previews, `data:` assets, Tauri IPC, and user-configured HTTPS/localhost OCR endpoints.
 
 ## Unsigned Installers & Source Verification
 
