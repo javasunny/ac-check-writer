@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2027-01-02
+
 ### Added
 - Open-source governance files: MIT `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, and `docs/RELEASING.md`.
 - GitHub issue templates, pull request template, and Dependabot configuration.
@@ -52,7 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local SQLite database with automatic startup backups, manual export/import, and print calibration sheets.
 - Signed in-app auto-updates via GitHub Releases.
 
-[Unreleased]: https://github.com/javasunny/ac-check-writer/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/javasunny/ac-check-writer/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/javasunny/ac-check-writer/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/javasunny/ac-check-writer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/javasunny/ac-check-writer/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/javasunny/ac-check-writer/releases/tag/v0.1.0
