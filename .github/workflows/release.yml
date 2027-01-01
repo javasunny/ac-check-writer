@@ -75,7 +75,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "AC Check Writer v__VERSION__"
-          releaseBody: "See assets below. macOS: open the .dmg (first launch: right-click -> Open). Windows: run the -setup.exe."
+          releaseBody: "See assets below and CHANGELOG.md for release notes. macOS: open the .dmg (first launch: right-click -> Open). Windows: run the -setup.exe."
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

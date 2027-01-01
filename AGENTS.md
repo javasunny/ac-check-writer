@@ -4,8 +4,8 @@ Rules, pitfalls, and invariants for agents working in `ac-check-writer`.
 
 ## 1. Build, Test & Release Guardrails
 
-- **Required verification**: After frontend changes, run `pnpm test` and `pnpm build`. After any change under `src-tauri/`, also run `cargo check` (in `src-tauri/`).
-- **Release isolation**: Do not bump versions or create git tags during normal development. Normal pushes to `main` only run CI (`.github/workflows/ci.yml`). Only when releasing, run `pnpm release:bump <version>`, commit, and push a `v*` tag to trigger `.github/workflows/release.yml`.
+- **Required verification**: After frontend changes, run `pnpm test` and `pnpm build` (`tsc` now typechecks both app and test files). After any change under `src-tauri/`, also run `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` (in `src-tauri/`).
+- **Release isolation**: Do not bump versions or create git tags during normal development. Normal pushes to `main` only run CI (`.github/workflows/ci.yml`). Only when releasing, follow `docs/RELEASING.md`: update `CHANGELOG.md`, run `pnpm release:bump <version>`, commit, and push a `v*` tag to trigger `.github/workflows/release.yml`.
 - **Public repository**: This repository is public. Never commit real `.mdb` backups, real company/customer/employee/bank PII, or Tauri signing keys/passwords (`~/.tauri/*.key`, `~/.tauri/*.password.txt`).
 
 ## 2. Cross-Platform & Runtime Pitfalls
@@ -29,3 +29,11 @@ Rules, pitfalls, and invariants for agents working in `ac-check-writer`.
 
 - **Preserve historical payroll data**: Record employee pay-rate changes by appending to `employee_rate_history` rather than overwriting historical rates. Reprinting a historical payroll check (single or batch) must restore that check's earnings, deductions, and as-of YTD stub—never fall back to a generic stub.
 - **Check integrity and type separation**: Non-payroll checks must never display payroll-only labels (such as `Employee Copy`). Keep PDF rendering and on-screen preview consistent whenever changing amount formatting, phone formatting, check numbering, or real `GnuMICR` font rendering.
+
+## 5. Open-Source Hygiene & Contribution Standards
+
+- **Focused Conventional Commits**: Keep commits and PRs scoped to one logical change using Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
+- **Commit cadence & push safety**: Commit per complete, verified logical unit—after required tests/builds pass and after checking `git status` to ensure no sensitive files or PII are included. Avoid both giant multi-feature commits and noisy `wip`/typo commits on `main` (squash or amend fragmented local commits before pushing). After completing and verifying a task, remind the user that it is a clean commit checkpoint (or create a local commit when requested), and **never** run `git push` automatically unless explicitly asked.
+- **Keep docs & changelog in sync**: Record user-facing changes under `## [Unreleased]` in `CHANGELOG.md`; update `README.md` for major new features and `docs/ARCHITECTURE.md` / `SECURITY.md` when changing storage, network behavior, or external integrations.
+- **Third-party licensing**: Document any newly bundled third-party font, binary, or vendored asset and its license in `THIRD_PARTY_NOTICES.md`.
+- **Avoid growing monolithic files**: Do not keep piling new modals, panels, or unrelated sub-features into existing 1,000+ line page files (`SettingsPage.tsx`, `EmployeesPage.tsx`, `RegisterPage.tsx`, etc.); extract new UI sections into dedicated components under `src/components/`.

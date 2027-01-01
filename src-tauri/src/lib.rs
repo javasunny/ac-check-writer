@@ -89,7 +89,7 @@ fn auto_backup_db(app: AppHandle, keep_count: usize) -> Result<Option<String>, S
         })
         .collect();
 
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, old_path) in entries.into_iter().skip(keep) {
         let _ = fs::remove_file(old_path);
     }
@@ -127,7 +127,7 @@ fn list_auto_backups(app: AppHandle) -> Result<Vec<BackupFileInfo>, String> {
         })
         .collect();
 
-    out.sort_by(|a, b| b.modified_epoch_secs.cmp(&a.modified_epoch_secs));
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified_epoch_secs));
     Ok(out)
 }
 
@@ -204,7 +204,7 @@ async fn print_pdf(
 
         rx.recv()
             .map_err(|e| format!("Print dialog channel closed unexpectedly: {e}"))??;
-        return Ok("native".to_string());
+        Ok("native".to_string())
     }
 
     #[cfg(not(target_os = "macos"))]

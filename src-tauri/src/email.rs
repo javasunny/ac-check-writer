@@ -335,7 +335,7 @@ fn draft_email_in_mail_app_blocking(
             let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(format!("Could not draft email in Mail app: {err}"));
         }
-        return Ok(attach_path.to_string_lossy().to_string());
+        Ok(attach_path.to_string_lossy().to_string())
     }
 
     #[cfg(not(target_os = "macos"))]

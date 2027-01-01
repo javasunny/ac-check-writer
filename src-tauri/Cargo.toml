@@ -4,6 +4,9 @@ version = "0.1.2"
 description = "Local desktop check writing and simple payroll application"
 authors = ["AC Check Writer"]
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/javasunny/ac-check-writer"
+homepage = "https://github.com/javasunny/ac-check-writer"
 
 [lib]
 name = "ac_check_writer_lib"

@@ -1,8 +1,27 @@
 {
   "name": "ac-check-writer",
   "version": "0.1.2",
+  "description": "Local desktop check writing and simple payroll application built with Tauri 2, React, TypeScript, and SQLite",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/javasunny/ac-check-writer#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/javasunny/ac-check-writer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/javasunny/ac-check-writer/issues"
+  },
+  "keywords": [
+    "check-writer",
+    "payroll",
+    "micr",
+    "tauri",
+    "sqlite",
+    "desktop",
+    "accounting"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
