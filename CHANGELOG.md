@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 - Migration `0007_phase2_foundation.sql` (strictly additive) adding `payer_profiles.ein`, `checks.render_snapshot_json`, `paycheck_deductions.deduction_code`, customizable `expense_categories`, and `payroll_drafts`.
 - Multi-bank account management modal (`BankAccountsModal`) accessible from **Settings → Payer Profiles → Banks** (add, edit, set default, and safely delete unreferenced accounts).
@@ -94,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local SQLite database with automatic startup backups, manual export/import, and print calibration sheets.
 - Signed in-app auto-updates via GitHub Releases.
 
-[Unreleased]: https://github.com/javasunny/ac-check-writer/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/javasunny/ac-check-writer/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/javasunny/ac-check-writer/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/javasunny/ac-check-writer/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/javasunny/ac-check-writer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/javasunny/ac-check-writer/compare/v0.1.0...v0.1.1

@@ -1,6 +1,6 @@
 {
   "name": "ac-check-writer",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Local desktop check writing and simple payroll application built with Tauri 2, React, TypeScript, and SQLite",
   "private": true,
   "type": "module",
