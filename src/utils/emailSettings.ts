@@ -123,9 +123,14 @@ export async function saveCpaEmailDefaults(
   );
 }
 
+export type SaveEmailSettingsInput = Omit<EmailSettings, "smtpPassword"> & {
+  /** Leave undefined to preserve existing saved password; pass "" to clear it. */
+  smtpPassword?: string;
+};
+
 export async function saveEmailSettings(
   db: SqlDb,
-  settings: EmailSettings
+  settings: SaveEmailSettingsInput
 ): Promise<void> {
   await saveCpaEmailDefaults(db, {
     cpaEmail: settings.cpaEmail,
@@ -139,7 +144,9 @@ export async function saveEmailSettings(
   await setSetting(db, "smtp_port", String(settings.smtpPort || 587));
   await setSetting(db, "smtp_security", settings.smtpSecurity);
   await setSetting(db, "smtp_username", settings.smtpUsername.trim());
-  await setSetting(db, "smtp_password", settings.smtpPassword);
+  if (settings.smtpPassword !== undefined) {
+    await setSetting(db, "smtp_password", settings.smtpPassword);
+  }
 }
 
 export function isSmtpConfigured(s: EmailSettings): boolean {

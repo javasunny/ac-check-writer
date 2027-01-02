@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Neutralized spreadsheet formula injection prefixes (`=`, `+`, `@`, tab, CR, non-numeric `-`) in CSV exports while preserving legitimate negative numbers and currency strings.
-- Changed the AI OCR API Key input in **Settings → AI OCR & CPA Email** to write-only (never displayed or revealable after saving), preserving the saved key when left blank and adding an explicit **Clear Saved Key** button.
+- Changed the AI OCR API Key in **Settings → AI OCR & CPA Email** to display a non-revealable masked preview (prefix + `****` + suffix, click to replace) without keeping the raw key in form state, preserving the saved key when left blank with an explicit **Clear Saved Key** button.
+- Removed the eye reveal toggle from the SMTP Password field in **Settings → AI OCR & CPA Email**, making it write-only and non-revealable with an explicit **Clear Saved Password** button while preserving the saved password when left blank.
 
 ## [0.1.3] - 2027-01-02
 

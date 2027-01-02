@@ -34,6 +34,7 @@ import {
 } from "../pdf/layouts";
 import { isValidAbaRouting } from "../utils/abaChecksum";
 import { formatUsPhone, validateUsPhone } from "../utils/formatters";
+import { maskApiKey } from "../utils/masking";
 import {
   describeStoredImage,
   detectImageMime,
@@ -192,7 +193,8 @@ export function SettingsPage({
     model: DEFAULT_GEMINI_MODEL,
     baseUrl: "",
   });
-  const [hasSavedOcrKey, setHasSavedOcrKey] = useState(false);
+  const [maskedSavedOcrKey, setMaskedSavedOcrKey] = useState("");
+  const [editingOcrKey, setEditingOcrKey] = useState(false);
   const [ocrApiKeyInput, setOcrApiKeyInput] = useState("");
   const [savingOcr, setSavingOcr] = useState(false);
 
@@ -209,7 +211,8 @@ export function SettingsPage({
     smtpUsername: "",
     smtpPassword: "",
   });
-  const [showSmtpPassword, setShowSmtpPassword] = useState(false);
+  const [hasSavedSmtpPassword, setHasSavedSmtpPassword] = useState(false);
+  const [smtpPasswordInput, setSmtpPasswordInput] = useState("");
   const [savingEmail, setSavingEmail] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
 
@@ -268,7 +271,8 @@ export function SettingsPage({
         loadOcrSettings(db),
         loadEmailSettings(db),
       ]);
-      setHasSavedOcrKey(Boolean(loadedOcr.apiKey.trim()));
+      setMaskedSavedOcrKey(maskApiKey(loadedOcr.apiKey));
+      setEditingOcrKey(false);
       setOcrApiKeyInput("");
       setOcrSettings({
         provider: loadedOcr.provider,
@@ -276,7 +280,12 @@ export function SettingsPage({
         model: loadedOcr.model,
         baseUrl: loadedOcr.baseUrl,
       });
-      setEmailSettings(loadedEmail);
+      setHasSavedSmtpPassword(Boolean(loadedEmail.smtpPassword));
+      setSmtpPasswordInput("");
+      setEmailSettings({
+        ...loadedEmail,
+        smtpPassword: "",
+      });
       if (isTauriRuntime()) {
         setBackups(await listAutoBackups());
       }
@@ -969,17 +978,40 @@ export function SettingsPage({
 
                 <label className="field col-4">
                   <span>API Key</span>
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={ocrApiKeyInput}
-                    placeholder={
-                      hasSavedOcrKey
-                        ? "Saved — enter new key to replace"
-                        : "Paste API key"
-                    }
-                    onChange={(e) => setOcrApiKeyInput(e.target.value)}
-                  />
+                  {maskedSavedOcrKey && !editingOcrKey ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={maskedSavedOcrKey}
+                      aria-label="API Key (masked)"
+                      title="Click to replace saved API key"
+                      onFocus={() => {
+                        setEditingOcrKey(true);
+                        setOcrApiKeyInput("");
+                      }}
+                      onClick={() => {
+                        setEditingOcrKey(true);
+                        setOcrApiKeyInput("");
+                      }}
+                    />
+                  ) : (
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={ocrApiKeyInput}
+                      placeholder={
+                        maskedSavedOcrKey
+                          ? "Paste new API key (leave blank to keep)"
+                          : "Paste API key"
+                      }
+                      onChange={(e) => setOcrApiKeyInput(e.target.value)}
+                      onBlur={() => {
+                        if (!ocrApiKeyInput.trim() && maskedSavedOcrKey) {
+                          setEditingOcrKey(false);
+                        }
+                      }}
+                    />
+                  )}
                 </label>
 
                 {ocrSettings.provider === "openai" && (
@@ -1014,9 +1046,10 @@ export function SettingsPage({
                           apiKey: trimmedKey ? trimmedKey : undefined,
                         });
                         if (trimmedKey) {
-                          setHasSavedOcrKey(true);
+                          setMaskedSavedOcrKey(maskApiKey(trimmedKey));
                         }
                         setOcrApiKeyInput("");
+                        setEditingOcrKey(false);
                         toast.success("AI OCR settings saved.");
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : String(err));
@@ -1028,7 +1061,7 @@ export function SettingsPage({
                 >
                   {savingOcr ? "Saving..." : "Save AI OCR Settings"}
                 </button>
-                {hasSavedOcrKey && (
+                {maskedSavedOcrKey && (
                   <button
                     type="button"
                     className="btn btn-danger"
@@ -1052,7 +1085,8 @@ export function SettingsPage({
                             baseUrl: ocrSettings.baseUrl,
                             apiKey: "",
                           });
-                          setHasSavedOcrKey(false);
+                          setMaskedSavedOcrKey("");
+                          setEditingOcrKey(false);
                           setOcrApiKeyInput("");
                           toast.success("Saved AI OCR API key cleared.");
                         } catch (err) {
@@ -1208,44 +1242,17 @@ export function SettingsPage({
                 </label>
                 <label className="field col-6">
                   <span>SMTP Password / App Password</span>
-                  <div className="input-with-icon">
-                    <input
-                      type={showSmtpPassword ? "text" : "password"}
-                      value={emailSettings.smtpPassword}
-                      placeholder="Enter app password"
-                      onChange={(e) =>
-                        setEmailSettings((prev) => ({
-                          ...prev,
-                          smtpPassword: e.target.value,
-                        }))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="input-icon-btn"
-                      aria-label={
-                        showSmtpPassword ? "Hide SMTP password" : "Show SMTP password"
-                      }
-                      title={
-                        showSmtpPassword ? "Hide SMTP password" : "Show SMTP password"
-                      }
-                      onClick={() => setShowSmtpPassword((v) => !v)}
-                    >
-                      {showSmtpPassword ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
-                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
-                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
-                          <path d="M3 3l18 18" />
-                        </svg>
-                      ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      )}
-                    </button>
-                  </div>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={smtpPasswordInput}
+                    placeholder={
+                      hasSavedSmtpPassword
+                        ? "Saved — enter new password to replace"
+                        : "Enter app password"
+                    }
+                    onChange={(e) => setSmtpPasswordInput(e.target.value)}
+                  />
                 </label>
 
                 <label className="field col-12">
@@ -1318,13 +1325,19 @@ export function SettingsPage({
                       }
                       setTestingEmail(true);
                       try {
+                        let resolvedPassword = smtpPasswordInput;
+                        if (!resolvedPassword) {
+                          const db = await getDb();
+                          const saved = await loadEmailSettings(db);
+                          resolvedPassword = saved.smtpPassword;
+                        }
                         await invoke("send_smtp_email", {
                           input: {
                             host: emailSettings.smtpHost,
                             port: emailSettings.smtpPort,
                             security: emailSettings.smtpSecurity,
                             username: emailSettings.smtpUsername,
-                            password: emailSettings.smtpPassword,
+                            password: resolvedPassword,
                             fromEmail: emailSettings.fromEmail,
                             fromName: emailSettings.fromName,
                             toEmail: recipient,
@@ -1355,7 +1368,14 @@ export function SettingsPage({
                       setSavingEmail(true);
                       try {
                         const db = await getDb();
-                        await saveEmailSettings(db, emailSettings);
+                        await saveEmailSettings(db, {
+                          ...emailSettings,
+                          smtpPassword: smtpPasswordInput ? smtpPasswordInput : undefined,
+                        });
+                        if (smtpPasswordInput) {
+                          setHasSavedSmtpPassword(true);
+                        }
+                        setSmtpPasswordInput("");
                         toast.success("Email & SMTP settings saved.");
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : String(err));
@@ -1367,6 +1387,42 @@ export function SettingsPage({
                 >
                   {savingEmail ? "Saving..." : "Save Email Settings"}
                 </button>
+                {hasSavedSmtpPassword && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={savingEmail}
+                    onClick={() => {
+                      void (async () => {
+                        const ok = await confirm({
+                          title: "Clear Saved SMTP Password",
+                          message:
+                            "Remove the saved SMTP password from this database? You can re-enter it anytime to resume direct SMTP sending.",
+                          confirmLabel: "Clear Password",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        setSavingEmail(true);
+                        try {
+                          const db = await getDb();
+                          await saveEmailSettings(db, {
+                            ...emailSettings,
+                            smtpPassword: "",
+                          });
+                          setHasSavedSmtpPassword(false);
+                          setSmtpPasswordInput("");
+                          toast.success("Saved SMTP password cleared.");
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setSavingEmail(false);
+                        }
+                      })();
+                    }}
+                  >
+                    Clear Saved Password
+                  </button>
+                )}
               </div>
             </div>
           </div>
