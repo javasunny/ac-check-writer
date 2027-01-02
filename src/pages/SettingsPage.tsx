@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { useFeedback } from "../components/FeedbackProvider";
 import { checkForUpdate, installUpdate, type UpdateProgress } from "../updater/updater";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
@@ -12,6 +13,7 @@ import {
   importDatabaseBackup,
   listAutoBackups,
   listSettings,
+  restoreAutoBackup,
   setSetting,
   type BackupFileInfo,
 } from "../db/backup";
@@ -190,7 +192,8 @@ export function SettingsPage({
     model: DEFAULT_GEMINI_MODEL,
     baseUrl: "",
   });
-  const [showOcrKey, setShowOcrKey] = useState(false);
+  const [hasSavedOcrKey, setHasSavedOcrKey] = useState(false);
+  const [ocrApiKeyInput, setOcrApiKeyInput] = useState("");
   const [savingOcr, setSavingOcr] = useState(false);
 
   const [emailSettings, setEmailSettings] = useState<EmailSettings>({
@@ -265,7 +268,14 @@ export function SettingsPage({
         loadOcrSettings(db),
         loadEmailSettings(db),
       ]);
-      setOcrSettings(loadedOcr);
+      setHasSavedOcrKey(Boolean(loadedOcr.apiKey.trim()));
+      setOcrApiKeyInput("");
+      setOcrSettings({
+        provider: loadedOcr.provider,
+        apiKey: "",
+        model: loadedOcr.model,
+        baseUrl: loadedOcr.baseUrl,
+      });
       setEmailSettings(loadedEmail);
       if (isTauriRuntime()) {
         setBackups(await listAutoBackups());
@@ -617,7 +627,8 @@ export function SettingsPage({
         filters: [{ name: "SQLite Database", extensions: ["db"] }],
       });
       if (!dest) return;
-      await exportDatabaseBackup(dest);
+      const db = await getDb();
+      await exportDatabaseBackup(db, dest);
       toast.success(`Exported database backup to ${dest}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -638,16 +649,39 @@ export function SettingsPage({
       const ok = await confirm({
         title: "Restore Database Backup",
         message:
-          "Restore this database backup? A safety copy of your current database will be saved first. Please restart the app after restoring.",
-        confirmLabel: "Restore Backup",
+          "Restore this database backup? A safety copy of your current database will be saved first, and the app will restart automatically.",
+        confirmLabel: "Restore & Restart",
         danger: true,
       });
       if (!ok) return;
       const safetyName = await importDatabaseBackup(src);
       toast.success(
-        `Database restored.${safetyName ? ` Safety backup saved as ${safetyName}.` : ""} Please restart the application to reload.`
+        `Database restored.${safetyName ? ` Safety backup saved as ${safetyName}.` : ""} Restarting...`
       );
-      setBackups(await listAutoBackups());
+      await relaunch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRestoreAutoBackup(fileName: string) {
+    if (!isTauriRuntime()) {
+      toast.error("Restoring a backup is available in the desktop app.");
+      return;
+    }
+    try {
+      const ok = await confirm({
+        title: "Restore Automatic Backup",
+        message: `Restore "${fileName}"? A safety copy of your current database will be saved first, and the app will restart automatically.`,
+        confirmLabel: "Restore & Restart",
+        danger: true,
+      });
+      if (!ok) return;
+      const safetyName = await restoreAutoBackup(fileName);
+      toast.success(
+        `Database restored.${safetyName ? ` Safety backup saved as ${safetyName}.` : ""} Restarting...`
+      );
+      await relaunch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -856,6 +890,7 @@ export function SettingsPage({
                     <tr>
                       <th>File</th>
                       <th>Size</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -865,6 +900,15 @@ export function SettingsPage({
                           <code>{b.file_name}</code>
                         </td>
                         <td>{(b.size_bytes / 1024).toFixed(1)} KB</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void handleRestoreAutoBackup(b.file_name)}
+                          >
+                            Restore
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -925,37 +969,17 @@ export function SettingsPage({
 
                 <label className="field col-4">
                   <span>API Key</span>
-                  <div className="input-with-icon">
-                    <input
-                      type={showOcrKey ? "text" : "password"}
-                      value={ocrSettings.apiKey}
-                      placeholder="Paste API key"
-                      onChange={(e) =>
-                        setOcrSettings((prev) => ({ ...prev, apiKey: e.target.value }))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="input-icon-btn"
-                      aria-label={showOcrKey ? "Hide API key" : "Show API key"}
-                      title={showOcrKey ? "Hide API key" : "Show API key"}
-                      onClick={() => setShowOcrKey((v) => !v)}
-                    >
-                      {showOcrKey ? (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M10.585 10.587a2 2 0 0 0 2.829 2.828" />
-                          <path d="M16.681 16.673A8.717 8.717 0 0 1 12 18c-4.418 0-8.113-2.62-9.5-6a10.422 10.422 0 0 1 3.745-4.462" />
-                          <path d="M9.88 5.24A9.254 9.254 0 0 1 12 5c4.418 0 8.113 2.62 9.5 6a10.415 10.415 0 0 1-2.163 3.247" />
-                          <path d="M3 3l18 18" />
-                        </svg>
-                      ) : (
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      )}
-                    </button>
-                  </div>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={ocrApiKeyInput}
+                    placeholder={
+                      hasSavedOcrKey
+                        ? "Saved — enter new key to replace"
+                        : "Paste API key"
+                    }
+                    onChange={(e) => setOcrApiKeyInput(e.target.value)}
+                  />
                 </label>
 
                 {ocrSettings.provider === "openai" && (
@@ -982,7 +1006,17 @@ export function SettingsPage({
                       setSavingOcr(true);
                       try {
                         const db = await getDb();
-                        await saveOcrSettings(db, ocrSettings);
+                        const trimmedKey = ocrApiKeyInput.trim();
+                        await saveOcrSettings(db, {
+                          provider: ocrSettings.provider,
+                          model: ocrSettings.model,
+                          baseUrl: ocrSettings.baseUrl,
+                          apiKey: trimmedKey ? trimmedKey : undefined,
+                        });
+                        if (trimmedKey) {
+                          setHasSavedOcrKey(true);
+                        }
+                        setOcrApiKeyInput("");
                         toast.success("AI OCR settings saved.");
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : String(err));
@@ -994,6 +1028,44 @@ export function SettingsPage({
                 >
                   {savingOcr ? "Saving..." : "Save AI OCR Settings"}
                 </button>
+                {hasSavedOcrKey && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={savingOcr}
+                    onClick={() => {
+                      void (async () => {
+                        const ok = await confirm({
+                          title: "Clear Saved API Key",
+                          message:
+                            "Remove the saved AI OCR API key from this database? Manual timecard entry will continue to work offline.",
+                          confirmLabel: "Clear Key",
+                          danger: true,
+                        });
+                        if (!ok) return;
+                        setSavingOcr(true);
+                        try {
+                          const db = await getDb();
+                          await saveOcrSettings(db, {
+                            provider: ocrSettings.provider,
+                            model: ocrSettings.model,
+                            baseUrl: ocrSettings.baseUrl,
+                            apiKey: "",
+                          });
+                          setHasSavedOcrKey(false);
+                          setOcrApiKeyInput("");
+                          toast.success("Saved AI OCR API key cleared.");
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setSavingOcr(false);
+                        }
+                      })();
+                    }}
+                  >
+                    Clear Saved Key
+                  </button>
+                )}
               </div>
             </div>
 

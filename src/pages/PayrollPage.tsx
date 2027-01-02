@@ -4,6 +4,7 @@ import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
 import { TimecardPanel } from "../components/TimecardPanel";
 import { getDb } from "../db/client";
+import { findDuplicateCheckNumbers } from "../db/checks";
 import {
   employeeFullName,
   listEmployeeDeductionDefaults,
@@ -102,7 +103,7 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
     fileName: string;
     bytes: Uint8Array;
   } | null>(null);
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -353,6 +354,26 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
     setBusy(true);
     try {
       const db = await getDb();
+      const duplicates = await findDuplicateCheckNumbers(
+        db,
+        bank.id,
+        items.map((i) => i.checkNumber)
+      );
+      if (duplicates.length > 0) {
+        const proceed = await confirm({
+          title: "Duplicate Check Number(s)",
+          message: `Check number(s) ${duplicates.join(
+            ", "
+          )} already exist in ${bank.bank_name}'s register. Continue finalizing this payroll run anyway?`,
+          confirmLabel: "Continue Anyway",
+          cancelLabel: "Cancel",
+          danger: true,
+        });
+        if (!proceed) {
+          setBusy(false);
+          return;
+        }
+      }
       const result = await finalizePayRun(db, {
         payerProfileId: activeProfile.id,
         bankAccountId: bank.id,

@@ -2,8 +2,14 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { isTauriRuntime } from "../db/client";
 
+const FORMULA_PREFIX_RE = /^[=+\t\r@]|^-(?!\s*\$?\d)/;
+
 function escapeCsvCell(value: string | number | null | undefined): string {
-  const s = value === null || value === undefined ? "" : String(value);
+  if (value === null || value === undefined) return "";
+  let s = String(value);
+  if (typeof value === "string" && FORMULA_PREFIX_RE.test(s)) {
+    s = `'${s}`;
+  }
   if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
     return `"${s.replace(/"/g, '""')}"`;
   }

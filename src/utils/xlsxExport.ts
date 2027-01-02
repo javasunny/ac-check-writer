@@ -9,6 +9,7 @@ export interface CpaMonthlyXlsxRow {
   grossCents: number;
   ficaCents: number;
   stateTaxCents: number;
+  otherDeductionsCents?: number;
   netCents: number;
 }
 
@@ -238,7 +239,8 @@ function buildStylesXml(): string {
 
 export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
   const monthName = MONTH_NAMES[params.month - 1] ?? String(params.month);
-  const stateHeader = params.stateColumnLabel ?? "State Withholding (4.95%)";
+  const stateHeader = params.stateColumnLabel ?? "State Withholding";
+  const includeOtherCol = params.rows.some((r) => (r.otherDeductionsCents ?? 0) > 0);
   const headers = [
     "Employee Name",
     "Paychecks",
@@ -246,10 +248,14 @@ export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
     "Gross Paid",
     "FICA (7.65%)",
     stateHeader,
+    ...(includeOtherCol ? ["Other Deductions"] : []),
     "Net Paid",
   ];
+  const lastColLetter = includeOtherCol ? "H" : "G";
 
-  const colWidths = [24, 12, 14, 15, 15, 22, 15];
+  const colWidths = includeOtherCol
+    ? [24, 12, 14, 15, 15, 22, 18, 15]
+    : [24, 12, 14, 15, 15, 22, 15];
   const colsXml = colWidths
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
     .join("");
@@ -268,16 +274,19 @@ export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
   let totalGrossCents = 0;
   let totalFicaCents = 0;
   let totalStateCents = 0;
+  let totalOtherCents = 0;
   let totalNetCents = 0;
 
   const firstDataRow = 5;
   params.rows.forEach((r, idx) => {
     const rowNum = firstDataRow + idx;
+    const otherCents = r.otherDeductionsCents ?? 0;
     totalPaychecks += r.paycheckCount;
     totalHoursHundredths += r.totalHoursHundredths;
     totalGrossCents += r.grossCents;
     totalFicaCents += r.ficaCents;
     totalStateCents += r.stateTaxCents;
+    totalOtherCents += otherCents;
     totalNetCents += r.netCents;
 
     sheetRows.push(
@@ -288,7 +297,10 @@ export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
         numCell(`D${rowNum}`, Number((r.grossCents / 100).toFixed(2)), 6) +
         numCell(`E${rowNum}`, Number((r.ficaCents / 100).toFixed(2)), 6) +
         numCell(`F${rowNum}`, Number((r.stateTaxCents / 100).toFixed(2)), 6) +
-        numCell(`G${rowNum}`, Number((r.netCents / 100).toFixed(2)), 6) +
+        (includeOtherCol
+          ? numCell(`G${rowNum}`, Number((otherCents / 100).toFixed(2)), 6) +
+            numCell(`H${rowNum}`, Number((r.netCents / 100).toFixed(2)), 6)
+          : numCell(`G${rowNum}`, Number((r.netCents / 100).toFixed(2)), 6)) +
       `</row>`
     );
   });
@@ -305,7 +317,10 @@ export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
         formulaCell(`D${totalRowNum}`, `SUM(D${firstDataRow}:D${lastDataRow})`, Number((totalGrossCents / 100).toFixed(2)), 10) +
         formulaCell(`E${totalRowNum}`, `SUM(E${firstDataRow}:E${lastDataRow})`, Number((totalFicaCents / 100).toFixed(2)), 10) +
         formulaCell(`F${totalRowNum}`, `SUM(F${firstDataRow}:F${lastDataRow})`, Number((totalStateCents / 100).toFixed(2)), 10) +
-        formulaCell(`G${totalRowNum}`, `SUM(G${firstDataRow}:G${lastDataRow})`, Number((totalNetCents / 100).toFixed(2)), 10) +
+        (includeOtherCol
+          ? formulaCell(`G${totalRowNum}`, `SUM(G${firstDataRow}:G${lastDataRow})`, Number((totalOtherCents / 100).toFixed(2)), 10) +
+            formulaCell(`H${totalRowNum}`, `SUM(H${firstDataRow}:H${lastDataRow})`, Number((totalNetCents / 100).toFixed(2)), 10)
+          : formulaCell(`G${totalRowNum}`, `SUM(G${firstDataRow}:G${lastDataRow})`, Number((totalNetCents / 100).toFixed(2)), 10)) +
       `</row>`
     );
   } else {
@@ -321,8 +336,8 @@ export function buildCpaMonthlySheetXml(params: CpaMonthlyXlsxParams): string {
   <cols>${colsXml}</cols>
   <sheetData>${sheetRows.join("")}</sheetData>
   <mergeCells count="2">
-    <mergeCell ref="A1:G1"/>
-    <mergeCell ref="A2:G2"/>
+    <mergeCell ref="A1:${lastColLetter}1"/>
+    <mergeCell ref="A2:${lastColLetter}2"/>
   </mergeCells>
   <pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>
 </worksheet>`;

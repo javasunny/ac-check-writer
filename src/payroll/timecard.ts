@@ -267,15 +267,59 @@ export function evaluateTimecardDay(day: TimecardDayDraft): EvaluatedTimecardDay
   };
 }
 
+function parseIsoDateUtcMs(iso: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return null;
+  const ms = Date.UTC(
+    Number.parseInt(m[1], 10),
+    Number.parseInt(m[2], 10) - 1,
+    Number.parseInt(m[3], 10)
+  );
+  return Number.isNaN(ms) ? null : ms;
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 export function summarizeTimecard(
   days: TimecardDayDraft[],
   overtimeThresholdHundredths: number = WEEKLY_OVERTIME_THRESHOLD_HUNDREDTHS
 ): TimecardSummary {
   const evaluated = days.map(evaluateTimecardDay);
   const totalMinutes = evaluated.reduce((sum, d) => sum + d.workedMinutes, 0);
-  const totalHundredths = Math.round((totalMinutes / 60) * 100);
-  const regularHundredths = Math.min(totalHundredths, overtimeThresholdHundredths);
-  const overtimeHundredths = Math.max(0, totalHundredths - overtimeThresholdHundredths);
+
+  // Group into 7-day FLSA workweeks starting from the earliest valid workDate
+  const parsedDates = evaluated.map((d) => parseIsoDateUtcMs(d.workDate));
+  let earliestMs: number | null = null;
+  for (const ms of parsedDates) {
+    if (ms !== null && (earliestMs === null || ms < earliestMs)) {
+      earliestMs = ms;
+    }
+  }
+
+  let regularHundredths = 0;
+  let overtimeHundredths = 0;
+
+  if (earliestMs === null) {
+    const totalHundredths = Math.round((totalMinutes / 60) * 100);
+    regularHundredths = Math.min(totalHundredths, overtimeThresholdHundredths);
+    overtimeHundredths = Math.max(0, totalHundredths - overtimeThresholdHundredths);
+  } else {
+    const bucketMinutes = new Map<number, number>();
+    evaluated.forEach((d, idx) => {
+      const ms = parsedDates[idx];
+      const weekIdx =
+        ms !== null ? Math.floor((ms - earliestMs!) / (7 * MS_PER_DAY)) : 0;
+      bucketMinutes.set(weekIdx, (bucketMinutes.get(weekIdx) ?? 0) + d.workedMinutes);
+    });
+
+    for (const weekMins of bucketMinutes.values()) {
+      const weekHundredths = Math.round((weekMins / 60) * 100);
+      regularHundredths += Math.min(weekHundredths, overtimeThresholdHundredths);
+      overtimeHundredths += Math.max(0, weekHundredths - overtimeThresholdHundredths);
+    }
+  }
+
+  const totalHundredths = regularHundredths + overtimeHundredths;
 
   return {
     days: evaluated,

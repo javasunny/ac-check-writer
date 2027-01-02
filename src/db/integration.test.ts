@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 import { computePaycheck } from "../payroll/computePaycheck";
 import { parseChecksCsv } from "../utils/csvImport";
 import { createMemorySqliteDb } from "./browserSqlite";
-import { createRegularCheck } from "./checks";
+import {
+  createRegularCheck,
+  findDuplicateCheckNumbers,
+  hasDuplicateCheckNumber,
+} from "./checks";
 import { importChecksFromCsvRows } from "./csvImportDb";
 import {
   createEmployee,
@@ -14,6 +18,7 @@ import {
   updateEmployee,
   updateEmployeeRateHistory,
 } from "./employees";
+import { ALL_MIGRATIONS_SQL, MIGRATIONS } from "./migrations";
 import { createPayee, listPayees } from "./payees";
 import {
   finalizePayRun,
@@ -28,7 +33,11 @@ import {
   toggleDeductionTypeActive,
   updateDeductionTypeDefaultRate,
 } from "./payrollTemplates";
-import { createPayerProfile, listBankAccounts } from "./profiles";
+import {
+  createBankAccount,
+  createPayerProfile,
+  listBankAccounts,
+} from "./profiles";
 import {
   listChecks,
   setCheckCleared,
@@ -41,37 +50,9 @@ import {
   getQuarterlyTaxSummaryReport,
 } from "./reports";
 
-const backfillRateHistorySql = readFileSync(
-  resolve(
-    process.cwd(),
-    "src-tauri/migrations/0006_backfill_employee_rate_history.sql"
-  ),
-  "utf-8"
-);
-
-const initialSql = [
-  readFileSync(
-    resolve(process.cwd(), "src-tauri/migrations/0001_initial.sql"),
-    "utf-8"
-  ),
-  readFileSync(
-    resolve(process.cwd(), "src-tauri/migrations/0002_employee_rate_history.sql"),
-    "utf-8"
-  ),
-  readFileSync(
-    resolve(process.cwd(), "src-tauri/migrations/0003_check_pro_fields.sql"),
-    "utf-8"
-  ),
-  readFileSync(
-    resolve(process.cwd(), "src-tauri/migrations/0004_categories_and_1099.sql"),
-    "utf-8"
-  ),
-  readFileSync(
-    resolve(process.cwd(), "src-tauri/migrations/0005_timecards.sql"),
-    "utf-8"
-  ),
-  backfillRateHistorySql,
-].join("\n");
+const backfillRateHistorySql =
+  MIGRATIONS.find((m) => m.fileName.includes("backfill_employee_rate_history"))?.sql ?? "";
+const initialSql = ALL_MIGRATIONS_SQL;
 const wasmBuf = readFileSync(
   resolve(process.cwd(), "node_modules/sql.js/dist/sql-wasm.wasm")
 );
@@ -670,5 +651,138 @@ describe("end-to-end SQLite integration", () => {
     const afterDelete = await listEmployeeRateHistory(db, legacyEmpId);
     expect(afterDelete).toHaveLength(1);
     expect(afterDelete[0].id).toBe(targetRowId);
+  });
+
+  it("clones paycheck_timecards on void+reprint and scopes duplicate check numbers by bank account", async () => {
+    const db = await createMemorySqliteDb({ initialSql, wasmBinary });
+
+    const profileId = await createPayerProfile(
+      db,
+      {
+        type: "company",
+        name: "Multi Bank Co",
+        address_line1: "100 Commerce Blvd",
+        address_line2: "",
+        city: "Austin",
+        state: "TX",
+        zip: "78701",
+        phone: "512-555-0100",
+        default_layout: "check-top",
+        offset_x_pt: 0,
+        offset_y_pt: 0,
+        signature_path: null,
+      },
+      {
+        bank_name: "Operating Bank",
+        bank_address: "Austin, TX",
+        routing_number: "021000021",
+        account_number: "1111222233",
+        next_check_number: 1001,
+      }
+    );
+    const bank2Id = await createBankAccount(db, profileId, {
+      bank_name: "Payroll Bank",
+      bank_address: "Austin, TX",
+      routing_number: "021000021",
+      account_number: "4444555566",
+      next_check_number: 1001,
+    });
+    const banks = await listBankAccounts(db, profileId);
+    const bank1Id = banks.find((b) => b.id !== bank2Id)!.id;
+
+    // Regular check #1001 on bank 1 should NOT flag bank 2
+    await createRegularCheck(db, {
+      payer_profile_id: profileId,
+      bank_account_id: bank1Id,
+      check_number: "1001",
+      check_date: "2026-10-01",
+      payee_name: "Vendor One",
+      payee_id: null,
+      amount_cents: 12500,
+      memo: "Supplies",
+      print_mode: "blank",
+      layout_key: "check-top",
+    });
+    expect(await hasDuplicateCheckNumber(db, bank1Id, "1001")).toBe(true);
+    expect(await hasDuplicateCheckNumber(db, bank2Id, "1001")).toBe(false);
+    expect(await findDuplicateCheckNumbers(db, bank1Id, ["1001", "1002"])).toEqual(["1001"]);
+    expect(await findDuplicateCheckNumbers(db, bank2Id, ["1001", "1002"])).toEqual([]);
+
+    // Finalize payroll check #1001 on bank 2 with timecard rows, then void & reprint as #1002
+    const earns = await listEarningTypes(db, profileId);
+    const regId = earns.find((e) => e.code === "REGULAR")!.id;
+    const otId = earns.find((e) => e.code === "OVERTIME")!.id;
+    const empId = await createEmployee(db, profileId, {
+      first_name: "Taylor",
+      last_name: "Reed",
+      address_line1: "",
+      address_line2: "",
+      city: "Austin",
+      state: "TX",
+      zip: "78701",
+      ssn: "123-45-6789",
+      pay_frequency: "weekly",
+      pay_type: "hourly",
+      hourly_rate_cents: 2000,
+      annual_salary_cents: 0,
+      overtime_multiplier_bp: 15000,
+      is_active: 1,
+    });
+    const computed = computePaycheck({
+      payType: "hourly",
+      payFrequency: "weekly",
+      hourlyRateCents: 2000,
+      annualSalaryCents: 0,
+      overtimeMultiplierBp: 15000,
+      regularHoursHundredths: 800,
+      overtimeHoursHundredths: 0,
+      regularEarningTypeId: regId,
+      overtimeEarningTypeId: otId,
+      extraEarnings: [],
+      deductions: [],
+    });
+
+    const runRes = await finalizePayRun(db, {
+      payerProfileId: profileId,
+      bankAccountId: bank2Id,
+      periodStart: "2026-10-04",
+      periodEnd: "2026-10-10",
+      payDate: "2026-10-16",
+      layoutKey: "check-top",
+      printMode: "blank",
+      items: [
+        {
+          employeeId: empId,
+          employeeName: "Taylor Reed",
+          checkNumber: "1001",
+          memo: "Weekly pay",
+          computed,
+          timecards: [
+            {
+              work_date: "2026-10-05",
+              time_in: "8:00 AM",
+              time_out: "4:30 PM",
+              deduct_lunch: 1,
+              lunch_minutes: 30,
+              worked_minutes: 480,
+              notes: "Front desk",
+            },
+          ],
+        },
+      ],
+    });
+
+    const voidRes = await voidCheck(db, {
+      checkId: runRes.paychecks[0].checkId,
+      reason: "Misprint",
+      reprintWithCheckNumber: "1002",
+    });
+    expect(voidRes.reprintedPaycheckId).not.toBeNull();
+
+    const clonedTimecards = await listPaycheckTimecards(db, voidRes.reprintedPaycheckId!);
+    expect(clonedTimecards).toHaveLength(1);
+    expect(clonedTimecards[0].work_date).toBe("2026-10-05");
+    expect(clonedTimecards[0].worked_minutes).toBe(480);
+    expect(clonedTimecards[0].notes).toBe("Front desk");
   });
 });

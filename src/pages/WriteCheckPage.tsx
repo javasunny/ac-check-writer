@@ -176,19 +176,19 @@ export function WriteCheckPage({
   useEffect(() => {
     let cancelled = false;
     async function checkDup() {
-      if (!checkNumber.trim()) {
+      if (!selectedBank || !checkNumber.trim()) {
         if (!cancelled) setDuplicateWarning(false);
         return;
       }
       const db = await getDb();
-      const dup = await hasDuplicateCheckNumber(db, activeProfile.id, checkNumber);
+      const dup = await hasDuplicateCheckNumber(db, selectedBank.id, checkNumber);
       if (!cancelled) setDuplicateWarning(dup);
     }
     void checkDup();
     return () => {
       cancelled = true;
     };
-  }, [activeProfile.id, checkNumber]);
+  }, [selectedBank?.id, checkNumber]);
 
   const isDirty =
     payeeName.trim().length > 0 ||
@@ -463,7 +463,7 @@ export function WriteCheckPage({
         {error && <div className="banner banner-error">{error}</div>}
         {duplicateWarning && (
           <div className="banner banner-warn">
-            Warning: Check #{checkNumber} already exists in this profile&apos;s
+            Warning: Check #{checkNumber} already exists in this bank account&apos;s
             register.
           </div>
         )}

@@ -159,6 +159,53 @@ describe("summarizeTimecard", () => {
     expect(s.regularHundredths).toBe(4000);
     expect(s.overtimeHundredths).toBe(250);
   });
+
+  it("evaluates FLSA overtime per 7-day workweek for biweekly periods", () => {
+    // Week 1 (Aug 2–6): 5 days * 7h = 35h; Week 2 (Aug 9–13): 5 days * 7h = 35h
+    const evenBiweekly: TimecardDayDraft[] = [
+      "2026-08-02",
+      "2026-08-03",
+      "2026-08-04",
+      "2026-08-05",
+      "2026-08-06",
+      "2026-08-09",
+      "2026-08-10",
+      "2026-08-11",
+      "2026-08-12",
+      "2026-08-13",
+    ].map((workDate) => ({
+      workDate,
+      timeIn: "8:00A",
+      timeOut: "3:30P",
+      deductLunch: true,
+      lunchOverridden: false,
+      notes: "",
+    }));
+    const even = summarizeTimecard(evenBiweekly);
+    expect(even.totalHundredths).toBe(7000);
+    expect(even.regularHundredths).toBe(7000);
+    expect(even.overtimeHundredths).toBe(0);
+
+    // Week 1: 42h (40 reg + 2 OT); Week 2: 38h (38 reg + 0 OT) => 78 reg + 2 OT
+    const unevenBiweekly: TimecardDayDraft[] = [
+      // Week 1: 4 days * 8.5h (34h) + 1 day * 8h (8h) = 42h
+      { workDate: "2026-08-02", timeIn: "8:00A", timeOut: "5:00P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-03", timeIn: "8:00A", timeOut: "5:00P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-04", timeIn: "8:00A", timeOut: "5:00P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-05", timeIn: "8:00A", timeOut: "5:00P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-06", timeIn: "8:00A", timeOut: "4:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+      // Week 2: 4 days * 8h (32h) + 1 day * 6h (6h) = 38h
+      { workDate: "2026-08-09", timeIn: "8:00A", timeOut: "4:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-10", timeIn: "8:00A", timeOut: "4:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-11", timeIn: "8:00A", timeOut: "4:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-12", timeIn: "8:00A", timeOut: "4:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+      { workDate: "2026-08-13", timeIn: "8:00A", timeOut: "2:30P", deductLunch: true, lunchOverridden: false, notes: "" },
+    ];
+    const uneven = summarizeTimecard(unevenBiweekly);
+    expect(uneven.totalHundredths).toBe(8000);
+    expect(uneven.regularHundredths).toBe(7800);
+    expect(uneven.overtimeHundredths).toBe(200);
+  });
 });
 
 describe("enumeratePeriodDates", () => {

@@ -6,6 +6,7 @@ import type {
 import type { PayrollCheckRenderItem } from "../pdf/payrollRenderer";
 import { amountToWords } from "../utils/amountToWords";
 import { advanceNextCheckNumber, type SqlDb } from "./profiles";
+import { withTransaction } from "./transactions";
 import type { CalcMode, LayoutKey, PayRun, Paycheck, PaycheckTimecard, PrintMode } from "./types";
 
 export interface YtdItemSummary {
@@ -20,6 +21,7 @@ export interface EmployeeYtdSummary {
   earningsByTypeId: Record<number, number>;
   earningsByLabel: Record<string, number>;
   deductionsByTypeId: Record<number, number>;
+  deductionsByCode?: Record<string, number>;
   deductionsByLabel: Record<string, number>;
   grossCents: number;
   totalDeductionsCents: number;
@@ -39,6 +41,7 @@ export async function getEmployeeYtdSummary(
   const earningsByTypeId: Record<number, number> = {};
   const earningsByLabel: Record<string, number> = {};
   const deductionsByTypeId: Record<number, number> = {};
+  const deductionsByCode: Record<string, number> = {};
   const deductionsByLabel: Record<string, number> = {};
 
   const opening = await db.select<
@@ -48,10 +51,11 @@ export async function getEmployeeYtdSummary(
       amount_cents: number;
       earning_name: string | null;
       deduction_name: string | null;
+      deduction_code: string | null;
     }[]
   >(
     `SELECT y.item_kind, y.item_type_id, y.amount_cents,
-            e.name AS earning_name, d.name AS deduction_name
+            e.name AS earning_name, d.name AS deduction_name, d.code AS deduction_code
      FROM ytd_opening_balances y
      LEFT JOIN earning_types e ON y.item_kind = 'earning' AND e.id = y.item_type_id
      LEFT JOIN deduction_types d ON y.item_kind = 'deduction' AND d.id = y.item_type_id
@@ -74,6 +78,10 @@ export async function getEmployeeYtdSummary(
     } else {
       deductionsByTypeId[row.item_type_id] =
         (deductionsByTypeId[row.item_type_id] ?? 0) + row.amount_cents;
+      if (row.deduction_code) {
+        deductionsByCode[row.deduction_code] =
+          (deductionsByCode[row.deduction_code] ?? 0) + row.amount_cents;
+      }
       if (row.deduction_name) {
         deductionsByLabel[row.deduction_name] =
           (deductionsByLabel[row.deduction_name] ?? 0) + row.amount_cents;
@@ -102,11 +110,12 @@ export async function getEmployeeYtdSummary(
   }
 
   const paycheckDeductions = await db.select<
-    { deduction_type_id: number | null; label: string; amount_cents: number }[]
+    { deduction_type_id: number | null; deduction_code: string | null; label: string; amount_cents: number }[]
   >(
-    `SELECT pd.deduction_type_id, pd.label, pd.amount_cents
+    `SELECT pd.deduction_type_id, dt.code AS deduction_code, pd.label, pd.amount_cents
      FROM paycheck_deductions pd
      JOIN paychecks p ON p.id = pd.paycheck_id
+     LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
      WHERE p.employee_id = $1 AND p.tax_year = $2 AND p.is_voided = 0`,
     [employeeId, taxYear]
   );
@@ -115,6 +124,10 @@ export async function getEmployeeYtdSummary(
     if (row.deduction_type_id !== null) {
       deductionsByTypeId[row.deduction_type_id] =
         (deductionsByTypeId[row.deduction_type_id] ?? 0) + row.amount_cents;
+    }
+    if (row.deduction_code) {
+      deductionsByCode[row.deduction_code] =
+        (deductionsByCode[row.deduction_code] ?? 0) + row.amount_cents;
     }
     deductionsByLabel[row.label] =
       (deductionsByLabel[row.label] ?? 0) + row.amount_cents;
@@ -127,6 +140,7 @@ export async function getEmployeeYtdSummary(
     earningsByTypeId,
     earningsByLabel,
     deductionsByTypeId,
+    deductionsByCode,
     deductionsByLabel,
     grossCents,
     totalDeductionsCents,
@@ -148,6 +162,7 @@ export async function getEmployeeYtdSummaryAsOf(
   const earningsByTypeId: Record<number, number> = {};
   const earningsByLabel: Record<string, number> = {};
   const deductionsByTypeId: Record<number, number> = {};
+  const deductionsByCode: Record<string, number> = {};
   const deductionsByLabel: Record<string, number> = {};
 
   const opening = await db.select<
@@ -157,10 +172,11 @@ export async function getEmployeeYtdSummaryAsOf(
       amount_cents: number;
       earning_name: string | null;
       deduction_name: string | null;
+      deduction_code: string | null;
     }[]
   >(
     `SELECT y.item_kind, y.item_type_id, y.amount_cents,
-            e.name AS earning_name, d.name AS deduction_name
+            e.name AS earning_name, d.name AS deduction_name, d.code AS deduction_code
      FROM ytd_opening_balances y
      LEFT JOIN earning_types e ON y.item_kind = 'earning' AND e.id = y.item_type_id
      LEFT JOIN deduction_types d ON y.item_kind = 'deduction' AND d.id = y.item_type_id
@@ -183,6 +199,10 @@ export async function getEmployeeYtdSummaryAsOf(
     } else {
       deductionsByTypeId[row.item_type_id] =
         (deductionsByTypeId[row.item_type_id] ?? 0) + row.amount_cents;
+      if (row.deduction_code) {
+        deductionsByCode[row.deduction_code] =
+          (deductionsByCode[row.deduction_code] ?? 0) + row.amount_cents;
+      }
       if (row.deduction_name) {
         deductionsByLabel[row.deduction_name] =
           (deductionsByLabel[row.deduction_name] ?? 0) + row.amount_cents;
@@ -214,11 +234,12 @@ export async function getEmployeeYtdSummaryAsOf(
   }
 
   const paycheckDeductions = await db.select<
-    { deduction_type_id: number | null; label: string; amount_cents: number }[]
+    { deduction_type_id: number | null; deduction_code: string | null; label: string; amount_cents: number }[]
   >(
-    `SELECT pd.deduction_type_id, pd.label, pd.amount_cents
+    `SELECT pd.deduction_type_id, dt.code AS deduction_code, pd.label, pd.amount_cents
      FROM paycheck_deductions pd
      JOIN paychecks p ON p.id = pd.paycheck_id
+     LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
      WHERE p.employee_id = $1
        AND p.tax_year = $2
        AND (p.is_voided = 0 OR p.id = $4)
@@ -231,6 +252,10 @@ export async function getEmployeeYtdSummaryAsOf(
       deductionsByTypeId[row.deduction_type_id] =
         (deductionsByTypeId[row.deduction_type_id] ?? 0) + row.amount_cents;
     }
+    if (row.deduction_code) {
+      deductionsByCode[row.deduction_code] =
+        (deductionsByCode[row.deduction_code] ?? 0) + row.amount_cents;
+    }
     deductionsByLabel[row.label] =
       (deductionsByLabel[row.label] ?? 0) + row.amount_cents;
     totalDeductionsCents += row.amount_cents;
@@ -242,6 +267,7 @@ export async function getEmployeeYtdSummaryAsOf(
     earningsByTypeId,
     earningsByLabel,
     deductionsByTypeId,
+    deductionsByCode,
     deductionsByLabel,
     grossCents,
     totalDeductionsCents,
@@ -420,138 +446,178 @@ export async function finalizePayRun(
     throw new Error("At least one employee paycheck is required.");
   }
 
-  const taxYear = Number.parseInt(input.payDate.slice(0, 4), 10) || new Date().getFullYear();
-
-  const runRes = await db.execute(
-    `INSERT INTO pay_runs (
-      payer_profile_id, bank_account_id, period_start, period_end, pay_date, status
-    ) VALUES ($1, $2, $3, $4, $5, 'finalized')`,
-    [
-      input.payerProfileId,
-      input.bankAccountId,
-      input.periodStart,
-      input.periodEnd,
-      input.payDate,
-    ]
-  );
-  const payRunId = Number(runRes.lastInsertId);
-
-  const results: FinalizedPaycheckResult[] = [];
-
-  for (const item of input.items) {
-    const words = amountToWords(item.computed.netCents);
-    const checkRes = await db.execute(
-      `INSERT INTO checks (
-        payer_profile_id, bank_account_id, check_number, check_date,
-        payee_name, payee_id, amount_cents, amount_words, memo,
-        check_type, paycheck_id, print_mode, layout_key, status
-      ) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, 'payroll', NULL, $9, $10, 'printed')`,
-      [
-        input.payerProfileId,
-        input.bankAccountId,
-        item.checkNumber.trim(),
-        input.payDate,
-        item.employeeName.trim(),
-        item.computed.netCents,
-        words,
-        item.memo.trim(),
-        input.printMode,
-        input.layoutKey,
-      ]
+  return withTransaction(db, async () => {
+    const taxYear = Number.parseInt(input.payDate.slice(0, 4), 10) || new Date().getFullYear();
+    const bankRows = await db.select<{ next_check_number: number }[]>(
+      `SELECT next_check_number FROM bank_accounts WHERE id = $1`,
+      [input.bankAccountId]
     );
-    const checkId = Number(checkRes.lastInsertId);
+    const originalNextCheckNumber = bankRows[0]?.next_check_number ?? null;
 
-    const pcRes = await db.execute(
-      `INSERT INTO paychecks (
-        pay_run_id, employee_id, check_id, tax_year,
-        period_start, period_end, pay_date,
-        gross_cents, total_deductions_cents, net_cents, is_voided
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0)`,
-      [
-        payRunId,
-        item.employeeId,
-        checkId,
-        taxYear,
-        input.periodStart,
-        input.periodEnd,
-        input.payDate,
-        item.computed.grossCents,
-        item.computed.totalDeductionsCents,
-        item.computed.netCents,
-      ]
-    );
-    const paycheckId = Number(pcRes.lastInsertId);
+    let payRunId: number | null = null;
+    const createdCheckIds: number[] = [];
 
-    await db.execute(
-      `UPDATE checks SET paycheck_id = $1 WHERE id = $2`,
-      [paycheckId, checkId]
-    );
-
-    for (const e of item.computed.earnings) {
-      await db.execute(
-        `INSERT INTO paycheck_earnings
-          (paycheck_id, earning_type_id, label, hours_hundredths, rate_cents, amount_cents)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+    try {
+      const runRes = await db.execute(
+        `INSERT INTO pay_runs (
+          payer_profile_id, bank_account_id, period_start, period_end, pay_date, status
+        ) VALUES ($1, $2, $3, $4, $5, 'finalized')`,
         [
-          paycheckId,
-          e.earningTypeId,
-          e.label,
-          e.hoursHundredths,
-          e.rateCents,
-          e.amountCents,
+          input.payerProfileId,
+          input.bankAccountId,
+          input.periodStart,
+          input.periodEnd,
+          input.payDate,
         ]
       );
-    }
+      payRunId = Number(runRes.lastInsertId);
 
-    for (const d of item.computed.deductions) {
-      await db.execute(
-        `INSERT INTO paycheck_deductions
-          (paycheck_id, deduction_type_id, label, calc_mode, rate_bp, amount_cents)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          paycheckId,
-          d.deductionTypeId,
-          d.label,
-          d.calcMode,
-          d.rateBp,
-          d.amountCents,
-        ]
-      );
-    }
+      const results: FinalizedPaycheckResult[] = [];
 
-    if (item.timecards && item.timecards.length > 0) {
-      for (const tc of item.timecards) {
-        await db.execute(
-          `INSERT INTO paycheck_timecards
-            (paycheck_id, work_date, time_in, time_out, deduct_lunch, lunch_minutes, worked_minutes, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      for (const item of input.items) {
+        const words = amountToWords(item.computed.netCents);
+        const checkRes = await db.execute(
+          `INSERT INTO checks (
+            payer_profile_id, bank_account_id, check_number, check_date,
+            payee_name, payee_id, amount_cents, amount_words, memo,
+            check_type, paycheck_id, print_mode, layout_key, status
+          ) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, 'payroll', NULL, $9, $10, 'printed')`,
           [
-            paycheckId,
-            tc.work_date,
-            tc.time_in,
-            tc.time_out,
-            tc.deduct_lunch,
-            tc.lunch_minutes,
-            tc.worked_minutes,
-            tc.notes,
+            input.payerProfileId,
+            input.bankAccountId,
+            item.checkNumber.trim(),
+            input.payDate,
+            item.employeeName.trim(),
+            item.computed.netCents,
+            words,
+            item.memo.trim(),
+            input.printMode,
+            input.layoutKey,
           ]
         );
+        const checkId = Number(checkRes.lastInsertId);
+        createdCheckIds.push(checkId);
+
+        const pcRes = await db.execute(
+          `INSERT INTO paychecks (
+            pay_run_id, employee_id, check_id, tax_year,
+            period_start, period_end, pay_date,
+            gross_cents, total_deductions_cents, net_cents, is_voided
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0)`,
+          [
+            payRunId,
+            item.employeeId,
+            checkId,
+            taxYear,
+            input.periodStart,
+            input.periodEnd,
+            input.payDate,
+            item.computed.grossCents,
+            item.computed.totalDeductionsCents,
+            item.computed.netCents,
+          ]
+        );
+        const paycheckId = Number(pcRes.lastInsertId);
+
+        await db.execute(
+          `UPDATE checks SET paycheck_id = $1 WHERE id = $2`,
+          [paycheckId, checkId]
+        );
+
+        for (const e of item.computed.earnings) {
+          await db.execute(
+            `INSERT INTO paycheck_earnings
+              (paycheck_id, earning_type_id, label, hours_hundredths, rate_cents, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+              paycheckId,
+              e.earningTypeId,
+              e.label,
+              e.hoursHundredths,
+              e.rateCents,
+              e.amountCents,
+            ]
+          );
+        }
+
+        for (const d of item.computed.deductions) {
+          await db.execute(
+            `INSERT INTO paycheck_deductions
+              (paycheck_id, deduction_type_id, label, calc_mode, rate_bp, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+              paycheckId,
+              d.deductionTypeId,
+              d.label,
+              d.calcMode,
+              d.rateBp,
+              d.amountCents,
+            ]
+          );
+        }
+
+        if (item.timecards && item.timecards.length > 0) {
+          for (const tc of item.timecards) {
+            await db.execute(
+              `INSERT INTO paycheck_timecards
+                (paycheck_id, work_date, time_in, time_out, deduct_lunch, lunch_minutes, worked_minutes, notes)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              [
+                paycheckId,
+                tc.work_date,
+                tc.time_in,
+                tc.time_out,
+                tc.deduct_lunch,
+                tc.lunch_minutes,
+                tc.worked_minutes,
+                tc.notes,
+              ]
+            );
+          }
+        }
+
+        await advanceNextCheckNumber(db, input.bankAccountId, item.checkNumber);
+
+        const ytdAfter = await getEmployeeYtdSummary(db, item.employeeId, taxYear);
+        results.push({
+          paycheckId,
+          checkId,
+          employeeId: item.employeeId,
+          checkNumber: item.checkNumber,
+          ytdAfter,
+        });
       }
+
+      return { payRunId, paychecks: results };
+    } catch (err) {
+      // Compensating cleanup for Tauri pooled SQLite runtime (no-op rollback if SQL tx already reverted)
+      for (const checkId of createdCheckIds) {
+        try {
+          await db.execute(`DELETE FROM checks WHERE id = $1`, [checkId]);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      if (payRunId !== null) {
+        try {
+          await db.execute(`DELETE FROM pay_runs WHERE id = $1`, [payRunId]);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      if (originalNextCheckNumber !== null) {
+        try {
+          await db.execute(
+            `UPDATE bank_accounts SET next_check_number = $1 WHERE id = $2`,
+            [originalNextCheckNumber, input.bankAccountId]
+          );
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      throw err;
     }
-
-    await advanceNextCheckNumber(db, input.bankAccountId, item.checkNumber);
-
-    const ytdAfter = await getEmployeeYtdSummary(db, item.employeeId, taxYear);
-    results.push({
-      paycheckId,
-      checkId,
-      employeeId: item.employeeId,
-      checkNumber: item.checkNumber,
-      ytdAfter,
-    });
-  }
-
-  return { payRunId, paychecks: results };
+  });
 }
 
 export interface PayRunSummary extends PayRun {

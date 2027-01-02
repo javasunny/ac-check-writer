@@ -343,7 +343,7 @@ export function TimecardPanel({
                 <h2>Weekly Timecard — {employeeName}</h2>
                 <p className="muted small">
                   {periodStart} – {periodEnd} · Auto-deducts 30m lunch when IN &lt; 12:00 PM
-                  &amp; OUT &gt; 12:30 PM · Auto-splits &gt;40h overtime
+                  &amp; OUT &gt; 12:30 PM · Auto-splits &gt;40h/week overtime
                 </p>
               </div>
               <button
@@ -537,7 +537,7 @@ export function TimecardPanel({
                       <strong>{(draftSummary.regularHundredths / 100).toFixed(2)} hrs</strong>
                     </span>
                     <span>
-                      Overtime (&gt;40h):{" "}
+                      Overtime (&gt;40h/week):{" "}
                       <strong>{(draftSummary.overtimeHundredths / 100).toFixed(2)} hrs</strong>
                     </span>
                   </div>

@@ -36,12 +36,22 @@ export async function loadOcrSettings(db: SqlDb): Promise<OcrSettings> {
   };
 }
 
+export interface SaveOcrSettingsInput {
+  provider: OcrProvider;
+  /** Leave undefined to preserve existing saved API key; pass "" to clear it. */
+  apiKey?: string;
+  model: string;
+  baseUrl: string;
+}
+
 export async function saveOcrSettings(
   db: SqlDb,
-  settings: OcrSettings
+  settings: SaveOcrSettingsInput
 ): Promise<void> {
   await setSetting(db, "ocr_provider", settings.provider);
-  await setSetting(db, "ocr_api_key", settings.apiKey.trim());
+  if (settings.apiKey !== undefined) {
+    await setSetting(db, "ocr_api_key", settings.apiKey.trim());
+  }
   await setSetting(
     db,
     "ocr_model",

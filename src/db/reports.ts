@@ -91,11 +91,12 @@ export async function getEmployeeAnnualSummaryReport(
     if (ytd.grossCents === 0 && ytd.totalDeductionsCents === 0) {
       continue;
     }
-    const fed = ytd.deductionsByLabel["Federal Income Tax"] ?? 0;
-    const ss = ytd.deductionsByLabel["Social Security"] ?? 0;
-    const med = ytd.deductionsByLabel["Medicare"] ?? 0;
-    const state = ytd.deductionsByLabel["State Tax"] ?? 0;
-    const local = ytd.deductionsByLabel["Local Tax"] ?? 0;
+    const byCode = ytd.deductionsByCode ?? {};
+    const fed = byCode["FED_TAX"] ?? ytd.deductionsByLabel["Federal Income Tax"] ?? 0;
+    const ss = byCode["SS_TAX"] ?? ytd.deductionsByLabel["Social Security"] ?? 0;
+    const med = byCode["MEDICARE"] ?? ytd.deductionsByLabel["Medicare"] ?? 0;
+    const state = byCode["STATE_TAX"] ?? ytd.deductionsByLabel["State Tax"] ?? 0;
+    const local = byCode["LOCAL_TAX"] ?? ytd.deductionsByLabel["Local Tax"] ?? 0;
     const other = Math.max(0, ytd.totalDeductionsCents - (fed + ss + med + state + local));
 
     rows.push({
@@ -175,10 +176,12 @@ export async function getQuarterlyTaxSummaryReport(
      FROM paycheck_deductions pd
      JOIN paychecks p ON p.id = pd.paycheck_id
      JOIN pay_runs pr ON pr.id = p.pay_run_id
+     LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
      WHERE pr.payer_profile_id = $1
        AND p.is_voided = 0
        AND p.pay_date >= $2
        AND p.pay_date <= $3
+       AND (dt.category = 'tax' OR dt.category IS NULL)
      GROUP BY pd.label
      ORDER BY pd.label ASC`,
     [payerProfileId, startDate, endDate]

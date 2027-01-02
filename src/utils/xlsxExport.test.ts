@@ -32,10 +32,35 @@ describe("xlsxExport", () => {
     const xml = buildCpaMonthlySheetXml(sample);
     expect(xml).toContain("AC GROUP USA INC — CPA Monthly Payroll Summary");
     expect(xml).toContain("FICA (7.65%)");
+    expect(xml).toContain("State Withholding");
+    expect(xml).not.toContain("4.95%");
+    expect(xml).not.toContain("Other Deductions");
+    expect(xml).toContain('ref="A1:G1"');
     expect(xml).toContain("Fany Espinosa");
     expect(xml).toContain("Uriel Ramirez");
     expect(xml).toContain("SUM(D5:D6)");
     expect(xml).toContain("3969.2");
+  });
+
+  it("includes Other Deductions column and dynamic state label when present", () => {
+    const xml = buildCpaMonthlySheetXml({
+      ...sample,
+      stateColumnLabel: "CA Withholding (6.00%)",
+      rows: [
+        {
+          ...sample.rows[0],
+          otherDeductionsCents: 10000,
+          netCents: 162108,
+        },
+        sample.rows[1],
+      ],
+    });
+    expect(xml).toContain("CA Withholding (6.00%)");
+    expect(xml).toContain("Other Deductions");
+    expect(xml).toContain('ref="A1:H1"');
+    expect(xml).toContain("SUM(G5:G6)");
+    expect(xml).toContain("SUM(H5:H6)");
+    expect(xml).toContain("<v>100</v>");
   });
 
   it("packages OOXML files into a valid ZIP archive", () => {

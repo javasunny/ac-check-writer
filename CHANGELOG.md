@@ -8,13 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Unified frontend migration discovery (`src/db/migrations.ts`) and a Rust parity unit test ensuring every `src-tauri/migrations/*.sql` file is registered in sequence.
+- Historical database upgrade compatibility test suite (`src/db/compat.test.ts`) verifying upgrades from `0001_initial.sql`, report integrity, and backup schema-version validation.
+- One-click **Restore** action for each entry in **Recent Automatic Backups** (with pre-restore safety backup and automatic app relaunch).
+- Duplicate check-number confirmation prompt before finalizing a payroll run if any check number already exists in the selected bank account.
+- Conditional **Other Deductions** column in CPA Monthly Summary table, CSV, PDF, and Excel (`.xlsx`) exports so totals always balance horizontally.
 - Support editing effective dates and reasons and deleting entries directly in the Pay Rate History modal (`EmployeeRateHistoryModal`).
 - Migration `0006_backfill_employee_rate_history.sql` to backfill initial rate history rows for employees created before rate history tracking existed.
 
+### Changed
+- Upgraded automatic startup backups and manual database export to use SQLite `VACUUM INTO` atomic snapshots (with fallback to file copy on startup) and owner-only Unix file/directory permissions (`0600` / `0700`).
+- Hardened database restore to validate SQLite integrity and `_sqlx_migrations` schema version (blocking restores from newer app versions), close the active database connection, clear stale `-wal`/`-shm` sidecars, and atomically swap the file before relaunching.
+- Wrapped `finalizePayRun`, `voidCheck`, and `importChecksFromCsvRows` in `withTransaction()` with compensating rollback cleanup on error.
+- Scoped duplicate check-number checks to `bank_account_id` instead of `payer_profile_id` across Write Check, Payroll, and CSV Import.
+- Replaced hardcoded `(4.95%)` state withholding header on CPA Monthly Summary and Excel export with the company's actual `STATE_TAX` default rate.
+
 ### Fixed
+- Cloned `paycheck_timecards` when voiding and reprinting a payroll check with a new check number.
+- Removed duplicate `1099-NEC Summary` table mistakenly rendered inside the Reports filter bar.
+- Filtered `getQuarterlyTaxSummaryReport` to tax deductions (`category = 'tax'`) so pre-tax/post-tax deductions (such as 401k and Health Insurance) are excluded from quarterly tax totals.
+- Matched deduction categories in `getEmployeeAnnualSummaryReport` by stable `code` (falling back to label for legacy rows) so renamed tax labels still roll up accurately.
+- Grouped timecard overtime calculation (`summarizeTimecard`) into 7-day FLSA workweeks so biweekly periods do not misclassify 35h+35h weeks as overtime.
 - Automatically backfill a missing baseline `Initial rate` entry in `updateEmployee()` before recording a pay change for legacy employees with no prior history.
 - Moved `Effective Date` and `Change Reason` fields directly below the pay inputs in the Add/Edit Employee modal, surfaced them when creating an employee, and auto-scrolled the warning banner into view on pay changes.
 - Portaled `DatePickerInput` calendar popovers to `document.body` with `position: fixed` so they are never clipped inside scrollable modals or tables.
+
+### Security
+- Neutralized spreadsheet formula injection prefixes (`=`, `+`, `@`, tab, CR, non-numeric `-`) in CSV exports while preserving legitimate negative numbers and currency strings.
+- Changed the AI OCR API Key input in **Settings → AI OCR & CPA Email** to write-only (never displayed or revealable after saving), preserving the saved key when left blank and adding an explicit **Clear Saved Key** button.
 
 ## [0.1.3] - 2027-01-02
 

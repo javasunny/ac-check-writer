@@ -18,14 +18,33 @@ export interface CreateRegularCheckInput {
 
 export async function hasDuplicateCheckNumber(
   db: SqlDb,
-  payerProfileId: number,
+  bankAccountId: number,
   checkNumber: string
 ): Promise<boolean> {
   const rows = await db.select<{ cnt: number }[]>(
-    `SELECT COUNT(*) AS cnt FROM checks WHERE payer_profile_id = $1 AND check_number = $2`,
-    [payerProfileId, checkNumber.trim()]
+    `SELECT COUNT(*) AS cnt FROM checks WHERE bank_account_id = $1 AND check_number = $2`,
+    [bankAccountId, checkNumber.trim()]
   );
   return (rows[0]?.cnt ?? 0) > 0;
+}
+
+export async function findDuplicateCheckNumbers(
+  db: SqlDb,
+  bankAccountId: number,
+  checkNumbers: string[]
+): Promise<string[]> {
+  const cleaned = Array.from(
+    new Set(checkNumbers.map((n) => n.trim()).filter(Boolean))
+  );
+  if (cleaned.length === 0) return [];
+  const placeholders = cleaned.map((_, i) => `$${i + 2}`).join(", ");
+  const rows = await db.select<{ check_number: string }[]>(
+    `SELECT DISTINCT check_number
+     FROM checks
+     WHERE bank_account_id = $1 AND check_number IN (${placeholders})`,
+    [bankAccountId, ...cleaned]
+  );
+  return rows.map((r) => r.check_number);
 }
 
 export async function createRegularCheck(

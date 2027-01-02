@@ -4,6 +4,7 @@ import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
 import { SendCpaEmailModal } from "../components/SendCpaEmailModal";
 import { getDb } from "../db/client";
+import { listDeductionTypes } from "../db/payrollTemplates";
 import {
   get1099NecSummaryReport,
   getCheckRegisterReport,
@@ -87,6 +88,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
   });
   const [checkRows, setCheckRows] = useState<CheckRecord[]>([]);
   const [vendor1099Rows, setVendor1099Rows] = useState<Vendor1099SummaryRow[]>([]);
+  const [stateTaxDefaultBp, setStateTaxDefaultBp] = useState(0);
 
   const { toast } = useFeedback();
   const [pdfPreview, setPdfPreview] = useState<{
@@ -109,9 +111,13 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
   async function runReport() {
     const db = await getDb();
     if (tab === "cpa-monthly") {
-      setCpaData(
-        await getCpaMonthlySummaryReport(db, activeProfile.id, taxYear, cpaMonth)
-      );
+      const [summary, deds] = await Promise.all([
+        getCpaMonthlySummaryReport(db, activeProfile.id, taxYear, cpaMonth),
+        listDeductionTypes(db, activeProfile.id, true),
+      ]);
+      setCpaData(summary);
+      const stateType = deds.find((d) => d.code === "STATE_TAX");
+      setStateTaxDefaultBp(stateType?.default_rate_bp ?? 0);
     } else if (tab === "payroll-register") {
       setPayrollRows(
         await getPayrollRegisterReport(db, activeProfile.id, startDate, endDate)
@@ -139,6 +145,14 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     void runReport();
   }, [activeProfile.id, tab, taxYear, cpaMonth, quarter, startDate, endDate, statusFilter]);
 
+  function getStateColumnLabel(): string {
+    const prefix = activeProfile.state ? `${activeProfile.state} ` : "State ";
+    if (stateTaxDefaultBp > 0) {
+      return `${prefix}Withholding (${(stateTaxDefaultBp / 100).toFixed(2)}%)`;
+    }
+    return `${prefix}Withholding`;
+  }
+
   function getCpaFileBase(): string {
     return `cpa-monthly-summary-${taxYear}-${String(cpaMonth).padStart(2, "0")}`;
   }
@@ -148,9 +162,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
       companyName: activeProfile.name,
       year: taxYear,
       month: cpaMonth,
-      stateColumnLabel: activeProfile.state
-        ? `${activeProfile.state} Withholding (4.95%)`
-        : "State Withholding (4.95%)",
+      stateColumnLabel: getStateColumnLabel(),
       rows: cpaData.rows.map((r) => ({
         employeeName: r.employee_name,
         paycheckCount: r.paycheck_count,
@@ -158,6 +170,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
         grossCents: r.gross_cents,
         ficaCents: r.fica_cents,
         stateTaxCents: r.state_tax_cents,
+        otherDeductionsCents: r.other_deductions_cents,
         netCents: r.net_cents,
       })),
     });
@@ -203,9 +216,8 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
     if (tab === "cpa-monthly") {
       const monthName =
         MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label ?? String(cpaMonth);
-      const stateCol = activeProfile.state
-        ? `${activeProfile.state} Withholding`
-        : "State Withholding";
+      const stateCol = getStateColumnLabel();
+      const showOther = cpaData.totals.other_deductions_cents > 0;
       return {
         title: `CPA Monthly Summary (${monthName} ${taxYear}) — ${activeProfile.name}`,
         fileBase: getCpaFileBase(),
@@ -216,17 +228,29 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
           "Gross Paid",
           "FICA (7.65%)",
           stateCol,
+          ...(showOther ? ["Other Deductions"] : []),
           "Net Paid",
         ],
-        columns: [
-          { header: "Employee Name", width: 170 },
-          { header: "Checks", width: 55, align: "right" },
-          { header: "Hours", width: 70, align: "right" },
-          { header: "Gross Paid", width: 100, align: "right" },
-          { header: "FICA (7.65%)", width: 100, align: "right" },
-          { header: stateCol, width: 115, align: "right" },
-          { header: "Net Paid", width: 100, align: "right" },
-        ],
+        columns: showOther
+          ? [
+              { header: "Employee Name", width: 150 },
+              { header: "Checks", width: 50, align: "right" },
+              { header: "Hours", width: 65, align: "right" },
+              { header: "Gross Paid", width: 90, align: "right" },
+              { header: "FICA (7.65%)", width: 85, align: "right" },
+              { header: stateCol, width: 105, align: "right" },
+              { header: "Other Deductions", width: 85, align: "right" },
+              { header: "Net Paid", width: 90, align: "right" },
+            ]
+          : [
+              { header: "Employee Name", width: 170 },
+              { header: "Checks", width: 55, align: "right" },
+              { header: "Hours", width: 70, align: "right" },
+              { header: "Gross Paid", width: 100, align: "right" },
+              { header: "FICA (7.65%)", width: 100, align: "right" },
+              { header: stateCol, width: 115, align: "right" },
+              { header: "Net Paid", width: 100, align: "right" },
+            ],
         rows: [
           ...cpaData.rows.map((r) => [
             r.employee_name,
@@ -235,6 +259,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
             formatCurrency(r.gross_cents),
             formatCurrency(r.fica_cents),
             formatCurrency(r.state_tax_cents),
+            ...(showOther ? [formatCurrency(r.other_deductions_cents)] : []),
             formatCurrency(r.net_cents),
           ]),
           ...(cpaData.rows.length > 0
@@ -246,6 +271,7 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
                   formatCurrency(cpaData.totals.gross_cents),
                   formatCurrency(cpaData.totals.fica_cents),
                   formatCurrency(cpaData.totals.state_tax_cents),
+                  ...(showOther ? [formatCurrency(cpaData.totals.other_deductions_cents)] : []),
                   formatCurrency(cpaData.totals.net_cents),
                 ],
               ]
@@ -534,54 +560,6 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
               </label>
             </>
           )}
-          {tab === "vendor-1099" && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Payee</th>
-                  <th>Tax ID</th>
-                  <th>Address</th>
-                  <th className="num-col">Checks</th>
-                  <th className="num-col">Total Paid</th>
-                  <th>1099 Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {vendor1099Rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted">
-                      No 1099-eligible vendor payments found for {taxYear}. Mark
-                      contractors as 1099-NEC Eligible in Payees.
-                    </td>
-                  </tr>
-                ) : (
-                  vendor1099Rows.map((r) => (
-                    <tr key={r.payee_id}>
-                      <td>
-                        <strong>{r.payee_name}</strong>
-                      </td>
-                      <td className="mono-num">{r.tax_id || "—"}</td>
-                      <td>{r.address || "—"}</td>
-                      <td className="num-col">{r.check_count}</td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(r.total_cents)}</strong>
-                      </td>
-                      <td>
-                        <span
-                          className={`status-pill ${
-                            r.meets_threshold ? "status-voided" : "status-printed"
-                          }`}
-                        >
-                          {r.meets_threshold ? "≥ $600 Required" : "Under $600"}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          )}
-
           {tab === "check-register" && (
             <select
               value={statusFilter}
@@ -637,80 +615,92 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
         </div>
 
         <div className="table-scroll">
-          {tab === "cpa-monthly" && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Employee Name</th>
-                  <th className="num-col">Paychecks</th>
-                  <th className="num-col">Total Hours</th>
-                  <th className="num-col">Gross Paid</th>
-                  <th className="num-col">FICA (7.65%)</th>
-                  <th className="num-col">
-                    {activeProfile.state
-                      ? `${activeProfile.state} Withholding (4.95%)`
-                      : "State Withholding (4.95%)"}
-                  </th>
-                  <th className="num-col">Net Paid</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cpaData.rows.length === 0 ? (
+          {tab === "cpa-monthly" && (() => {
+            const showOtherCol = cpaData.totals.other_deductions_cents > 0;
+            return (
+              <table className="data-table">
+                <thead>
                   <tr>
-                    <td colSpan={7} className="muted">
-                      No finalized payroll checks found for{" "}
-                      {MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label} {taxYear}.
-                    </td>
+                    <th>Employee Name</th>
+                    <th className="num-col">Paychecks</th>
+                    <th className="num-col">Total Hours</th>
+                    <th className="num-col">Gross Paid</th>
+                    <th className="num-col">FICA (7.65%)</th>
+                    <th className="num-col">{getStateColumnLabel()}</th>
+                    {showOtherCol && <th className="num-col">Other Deductions</th>}
+                    <th className="num-col">Net Paid</th>
                   </tr>
-                ) : (
-                  <>
-                    {cpaData.rows.map((r) => (
-                      <tr key={r.employee_id}>
-                        <td>
-                          <strong>{r.employee_name}</strong>
-                        </td>
-                        <td className="num-col">{r.paycheck_count}</td>
-                        <td className="num-col">
-                          {(r.total_hours_hundredths / 100).toFixed(2)}
-                        </td>
-                        <td className="num-col">{formatCurrency(r.gross_cents)}</td>
-                        <td className="num-col">{formatCurrency(r.fica_cents)}</td>
-                        <td className="num-col">{formatCurrency(r.state_tax_cents)}</td>
-                        <td className="num-col">
-                          <strong>{formatCurrency(r.net_cents)}</strong>
-                        </td>
-                      </tr>
-                    ))}
-                    <tr className="table-total-row">
-                      <td>
-                        <strong>Total</strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>{cpaData.totals.paycheck_count}</strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>
-                          {(cpaData.totals.total_hours_hundredths / 100).toFixed(2)}
-                        </strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(cpaData.totals.gross_cents)}</strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(cpaData.totals.fica_cents)}</strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(cpaData.totals.state_tax_cents)}</strong>
-                      </td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(cpaData.totals.net_cents)}</strong>
+                </thead>
+                <tbody>
+                  {cpaData.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={showOtherCol ? 8 : 7} className="muted">
+                        No finalized payroll checks found for{" "}
+                        {MONTH_OPTIONS.find((m) => m.value === cpaMonth)?.label} {taxYear}.
                       </td>
                     </tr>
-                  </>
-                )}
-              </tbody>
-            </table>
-          )}
+                  ) : (
+                    <>
+                      {cpaData.rows.map((r) => (
+                        <tr key={r.employee_id}>
+                          <td>
+                            <strong>{r.employee_name}</strong>
+                          </td>
+                          <td className="num-col">{r.paycheck_count}</td>
+                          <td className="num-col">
+                            {(r.total_hours_hundredths / 100).toFixed(2)}
+                          </td>
+                          <td className="num-col">{formatCurrency(r.gross_cents)}</td>
+                          <td className="num-col">{formatCurrency(r.fica_cents)}</td>
+                          <td className="num-col">{formatCurrency(r.state_tax_cents)}</td>
+                          {showOtherCol && (
+                            <td className="num-col">
+                              {formatCurrency(r.other_deductions_cents)}
+                            </td>
+                          )}
+                          <td className="num-col">
+                            <strong>{formatCurrency(r.net_cents)}</strong>
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="table-total-row">
+                        <td>
+                          <strong>Total</strong>
+                        </td>
+                        <td className="num-col">
+                          <strong>{cpaData.totals.paycheck_count}</strong>
+                        </td>
+                        <td className="num-col">
+                          <strong>
+                            {(cpaData.totals.total_hours_hundredths / 100).toFixed(2)}
+                          </strong>
+                        </td>
+                        <td className="num-col">
+                          <strong>{formatCurrency(cpaData.totals.gross_cents)}</strong>
+                        </td>
+                        <td className="num-col">
+                          <strong>{formatCurrency(cpaData.totals.fica_cents)}</strong>
+                        </td>
+                        <td className="num-col">
+                          <strong>{formatCurrency(cpaData.totals.state_tax_cents)}</strong>
+                        </td>
+                        {showOtherCol && (
+                          <td className="num-col">
+                            <strong>
+                              {formatCurrency(cpaData.totals.other_deductions_cents)}
+                            </strong>
+                          </td>
+                        )}
+                        <td className="num-col">
+                          <strong>{formatCurrency(cpaData.totals.net_cents)}</strong>
+                        </td>
+                      </tr>
+                    </>
+                  )}
+                </tbody>
+              </table>
+            );
+          })()}
 
           {tab === "payroll-register" && (
             <table className="data-table">
@@ -833,54 +823,6 @@ export function ReportsPage({ activeProfile }: ReportsPageProps) {
                 </tbody>
               </table>
             </div>
-          )}
-
-          {tab === "vendor-1099" && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Payee</th>
-                  <th>Tax ID</th>
-                  <th>Address</th>
-                  <th className="num-col">Checks</th>
-                  <th className="num-col">Total Paid</th>
-                  <th>1099 Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {vendor1099Rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted">
-                      No 1099-eligible vendor payments found for {taxYear}. Mark
-                      contractors as 1099-NEC Eligible in Payees.
-                    </td>
-                  </tr>
-                ) : (
-                  vendor1099Rows.map((r) => (
-                    <tr key={r.payee_id}>
-                      <td>
-                        <strong>{r.payee_name}</strong>
-                      </td>
-                      <td className="mono-num">{r.tax_id || "—"}</td>
-                      <td>{r.address || "—"}</td>
-                      <td className="num-col">{r.check_count}</td>
-                      <td className="num-col">
-                        <strong>{formatCurrency(r.total_cents)}</strong>
-                      </td>
-                      <td>
-                        <span
-                          className={`status-pill ${
-                            r.meets_threshold ? "status-voided" : "status-printed"
-                          }`}
-                        >
-                          {r.meets_threshold ? "≥ $600 Required" : "Under $600"}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
           )}
 
           {tab === "check-register" && (
