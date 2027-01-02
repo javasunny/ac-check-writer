@@ -7,6 +7,22 @@
 
 Local-first desktop check writing and simple payroll application built with **Tauri 2**, **React**, **TypeScript**, and **SQLite**.
 
+## Screenshots
+
+> All company, bank, payee, and employee details shown below are synthetic demo data.
+
+### Write Check & Live MICR Preview
+
+![Write Check screen with live GnuMICR check preview](docs/images/write-check.png)
+
+### Payroll Run Wizard
+
+![Payroll Run Wizard showing calculated gross pay, deductions, and net pay](docs/images/payroll.png)
+
+### Check Register
+
+![Check Register showing issued regular and payroll checks with search and filters](docs/images/check-register.png)
+
 ## Features
 
 - **Payer Profiles & Bank Accounts:** Manage multiple company and personal profiles with separate bank accounts, check numbering, signatures, and print layouts.
