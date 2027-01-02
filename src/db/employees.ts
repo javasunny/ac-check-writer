@@ -96,6 +96,30 @@ export async function recordEmployeeRateHistory(
   return Number(result.lastInsertId);
 }
 
+export async function updateEmployeeRateHistory(
+  db: SqlDb,
+  id: number,
+  input: {
+    effective_date: string;
+    reason: string;
+  }
+): Promise<void> {
+  await db.execute(
+    `UPDATE employee_rate_history
+     SET effective_date = $1,
+         reason = $2
+     WHERE id = $3`,
+    [input.effective_date.trim() || todayIso(), input.reason.trim(), id]
+  );
+}
+
+export async function deleteEmployeeRateHistory(
+  db: SqlDb,
+  id: number
+): Promise<void> {
+  await db.execute(`DELETE FROM employee_rate_history WHERE id = $1`, [id]);
+}
+
 export async function createEmployee(
   db: SqlDb,
   payerProfileId: number,
@@ -158,9 +182,10 @@ export async function updateEmployee(
       | "hourly_rate_cents"
       | "annual_salary_cents"
       | "overtime_multiplier_bp"
+      | "created_at"
     >[]
   >(
-    `SELECT pay_type, pay_frequency, hourly_rate_cents, annual_salary_cents, overtime_multiplier_bp
+    `SELECT pay_type, pay_frequency, hourly_rate_cents, annual_salary_cents, overtime_multiplier_bp, created_at
      FROM employees WHERE id = $1`,
     [id]
   );
@@ -214,6 +239,25 @@ export async function updateEmployee(
       prev.annual_salary_cents !== salary ||
       prev.overtime_multiplier_bp !== otBp)
   ) {
+    const countRows = await db.select<{ cnt: number }[]>(
+      `SELECT COUNT(*) AS cnt FROM employee_rate_history WHERE employee_id = $1`,
+      [id]
+    );
+    if (Number(countRows[0]?.cnt ?? 0) === 0) {
+      await recordEmployeeRateHistory(db, {
+        employee_id: id,
+        pay_type: prev.pay_type,
+        pay_frequency: prev.pay_frequency,
+        hourly_rate_cents: prev.hourly_rate_cents,
+        annual_salary_cents: prev.annual_salary_cents,
+        overtime_multiplier_bp: prev.overtime_multiplier_bp,
+        effective_date:
+          prev.created_at && prev.created_at.length >= 10
+            ? prev.created_at.slice(0, 10)
+            : todayIso(),
+        reason: "Initial rate",
+      });
+    }
     await recordEmployeeRateHistory(db, {
       employee_id: id,
       pay_type: input.pay_type,

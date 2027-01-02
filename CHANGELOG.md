@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Support editing effective dates and reasons and deleting entries directly in the Pay Rate History modal (`EmployeeRateHistoryModal`).
+- Migration `0006_backfill_employee_rate_history.sql` to backfill initial rate history rows for employees created before rate history tracking existed.
+
+### Fixed
+- Automatically backfill a missing baseline `Initial rate` entry in `updateEmployee()` before recording a pay change for legacy employees with no prior history.
+- Moved `Effective Date` and `Change Reason` fields directly below the pay inputs in the Add/Edit Employee modal, surfaced them when creating an employee, and auto-scrolled the warning banner into view on pay changes.
+- Portaled `DatePickerInput` calendar popovers to `document.body` with `position: fixed` so they are never clipped inside scrollable modals or tables.
+
 ## [0.1.3] - 2027-01-02
 
 ### Added

@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { DayPicker } from "react-day-picker";
 import "react-day-picker/style.css";
+
+interface PopoverPosition {
+  top: number;
+  left: number;
+  openUp: boolean;
+}
 
 interface DatePickerInputProps {
   value: string;
@@ -44,13 +51,62 @@ export function DatePickerInput({
   align = "left",
 }: DatePickerInputProps) {
   const [open, setOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<PopoverPosition | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const selectedDate = parseIsoLocal(value);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverPos(null);
+      return;
+    }
+
+    function updatePosition() {
+      const el = wrapRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const GAP = 6;
+      const MARGIN = 8;
+      const estWidth = popoverRef.current?.offsetWidth || 290;
+      const estHeight = popoverRef.current?.offsetHeight || 330;
+      const spaceBelow = window.innerHeight - rect.bottom - GAP - MARGIN;
+      const spaceAbove = rect.top - GAP - MARGIN;
+      const openUp = spaceBelow < estHeight && spaceAbove > spaceBelow;
+      const rawLeft = align === "right" ? rect.right - estWidth : rect.left;
+      const left = Math.max(
+        MARGIN,
+        Math.min(rawLeft, window.innerWidth - estWidth - MARGIN)
+      );
+      const top = openUp ? rect.top - GAP : rect.bottom + GAP;
+      setPopoverPos({ top, left, openUp });
+    }
+
+    function handleScroll(e: Event) {
+      if (popoverRef.current && popoverRef.current.contains(e.target as Node)) {
+        return;
+      }
+      updatePosition();
+    }
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
     function handleOutside(e: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        wrapRef.current &&
+        !wrapRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     }
@@ -114,37 +170,40 @@ export function DatePickerInput({
         </svg>
       </button>
 
-      {open && (
-        <div
-          className={`date-picker-popover${
-            align === "right" ? " align-right" : ""
-          }`}
-          role="dialog"
-          aria-label="Calendar"
-        >
-          <DayPicker
-            mode="single"
-            captionLayout="dropdown"
-            startMonth={new Date(2000, 0)}
-            endMonth={new Date(2035, 11)}
-            selected={selectedDate}
-            defaultMonth={selectedDate ?? new Date()}
-            onSelect={handleSelect}
-          />
-          <div className="date-picker-footer">
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => {
-                onChange(formatIsoLocal(new Date()));
-                setOpen(false);
-              }}
-            >
-              Today
-            </button>
-          </div>
-        </div>
-      )}
+      {open &&
+        popoverPos &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className={`date-picker-popover${popoverPos.openUp ? " open-up" : ""}`}
+            style={{ top: popoverPos.top, left: popoverPos.left }}
+            role="dialog"
+            aria-label="Calendar"
+          >
+            <DayPicker
+              mode="single"
+              captionLayout="dropdown"
+              startMonth={new Date(2000, 0)}
+              endMonth={new Date(2035, 11)}
+              selected={selectedDate}
+              defaultMonth={selectedDate ?? new Date()}
+              onSelect={handleSelect}
+            />
+            <div className="date-picker-footer">
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  onChange(formatIsoLocal(new Date()));
+                  setOpen(false);
+                }}
+              >
+                Today
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

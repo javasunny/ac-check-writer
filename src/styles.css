@@ -1608,10 +1608,8 @@ body {
 }
 
 .date-picker-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 220;
+  position: fixed;
+  z-index: 300;
   background-color: #ffffff;
   border: 1px solid #e5e7eb;
   border-radius: 10px;
@@ -1619,9 +1617,8 @@ body {
   box-shadow: 0 12px 30px rgba(17, 24, 39, 0.14);
 }
 
-.date-picker-popover.align-right {
-  left: auto;
-  right: 0;
+.date-picker-popover.open-up {
+  transform: translateY(-100%);
 }
 
 .date-picker-popover .rdp-root {

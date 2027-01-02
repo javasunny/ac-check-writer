@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DatePickerInput } from "../components/DatePickerInput";
+import { EmployeeRateHistoryModal } from "../components/EmployeeRateHistoryModal";
 import { useFeedback } from "../components/FeedbackProvider";
 import { StateSelect } from "../components/StateSelect";
 import { getDb } from "../db/client";
@@ -101,6 +102,8 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
   const [activeTab, setActiveTab] = useState<"employees" | "templates">("employees");
   const [showEmployeeModal, setShowEmployeeModal] = useState(false);
   const employeeModalRef = useRef<HTMLFormElement>(null);
+  const rateChangeRef = useRef<HTMLDivElement>(null);
+  const prevHasPayChangedRef = useRef(false);
   useModalAutoFocus(showEmployeeModal, employeeModalRef);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingOriginal, setEditingOriginal] = useState<Employee | null>(null);
@@ -152,13 +155,16 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
 
   useEscapeKey(showEmployeeModal, closeEmployeeModal);
   useEscapeKey(configEmpId !== null, () => setConfigEmpId(null));
-  useEscapeKey(historyEmpId !== null, () => setHistoryEmpId(null));
 
-  async function openRateHistory(empId: number) {
-    setError(null);
+  async function reloadRateHistory(empId: number) {
     const db = await getDb();
     const rows = await listEmployeeRateHistory(db, empId);
     setRateHistoryRows(rows);
+  }
+
+  async function openRateHistory(empId: number) {
+    setError(null);
+    await reloadRateHistory(empId);
     setHistoryEmpId(empId);
   }
 
@@ -473,6 +479,16 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
       editingOriginal.hourly_rate_cents !== draftHourlyCents ||
       editingOriginal.annual_salary_cents !== draftSalaryCents ||
       editingOriginal.overtime_multiplier_bp !== draftOtBp);
+
+  useEffect(() => {
+    if (showEmployeeModal && hasPayChanged && !prevHasPayChangedRef.current) {
+      rateChangeRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+    prevHasPayChangedRef.current = hasPayChanged;
+  }, [showEmployeeModal, hasPayChanged]);
 
   return (
     <div className="page-stack">
@@ -1000,21 +1016,29 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
                   </>
                 )}
 
-                <label className="checkbox-row col-12">
-                  <input
-                    type="checkbox"
-                    checked={form.is_active}
-                    onChange={(e) =>
-                      setForm({ ...form, is_active: e.target.checked })
-                    }
-                  />
-                  <span>Active employee</span>
-                </label>
-
-                {hasPayChanged && (
+                {editingId === null ? (
                   <>
-                    <div className="field col-12">
-                      <hr className="divider" style={{ margin: "6px 0 8px" }} />
+                    <label className="field col-4">
+                      <span>Effective Date</span>
+                      <DatePickerInput
+                        value={rateEffectiveDate}
+                        onChange={setRateEffectiveDate}
+                        ariaLabel="Initial Rate Effective Date"
+                      />
+                    </label>
+                    <label className="field col-8">
+                      <span>Rate Note / Reason</span>
+                      <input
+                        type="text"
+                        value={rateChangeReason}
+                        onChange={(e) => setRateChangeReason(e.target.value)}
+                        placeholder="Initial rate"
+                      />
+                    </label>
+                  </>
+                ) : hasPayChanged ? (
+                  <>
+                    <div className="field col-12" ref={rateChangeRef}>
                       <div className="banner banner-warn" style={{ marginBottom: 4 }}>
                         Pay rate changed — a new entry will be recorded in Rate
                         History. Historical paychecks will not be altered.
@@ -1038,7 +1062,27 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
                       />
                     </label>
                   </>
+                ) : (
+                  <p
+                    className="muted small col-12"
+                    style={{ margin: "2px 0 4px" }}
+                  >
+                    Changing pay type, frequency, or rate will prompt for an
+                    Effective Date and Reason and log a new Rate History entry.
+                    Existing reasons can be edited anytime in Rate History.
+                  </p>
                 )}
+
+                <label className="checkbox-row col-12">
+                  <input
+                    type="checkbox"
+                    checked={form.is_active}
+                    onChange={(e) =>
+                      setForm({ ...form, is_active: e.target.checked })
+                    }
+                  />
+                  <span>Active employee</span>
+                </label>
               </div>
             </div>
 
@@ -1279,82 +1323,12 @@ export function EmployeesPage({ activeProfile }: EmployeesPageProps) {
       )}
 
       {historyEmployee && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Employee Rate History"
-        >
-          <div className="modal-panel modal-form modal-form-wide">
-            <div className="modal-header">
-              <div>
-                <h2>Pay Rate History: {employeeFullName(historyEmployee)}</h2>
-                <p className="muted small">
-                  Every initial rate and subsequent pay change is logged here.
-                </p>
-              </div>
-              <button
-                type="button"
-                className="modal-close-btn"
-                aria-label="Close"
-                onClick={() => setHistoryEmpId(null)}
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="modal-body-scroll">
-              {rateHistoryRows.length === 0 ? (
-                <p className="muted">
-                  No rate history entries recorded yet for this employee.
-                </p>
-              ) : (
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Effective Date</th>
-                      <th>Pay Type</th>
-                      <th>Frequency</th>
-                      <th className="num-col">Rate / Salary</th>
-                      <th className="num-col">OT Multiplier</th>
-                      <th>Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rateHistoryRows.map((row) => (
-                      <tr key={row.id}>
-                        <td className="mono-num">{row.effective_date}</td>
-                        <td>{row.pay_type}</td>
-                        <td>{row.pay_frequency}</td>
-                        <td className="num-col">
-                          {row.pay_type === "hourly"
-                            ? `${formatCurrency(row.hourly_rate_cents)}/hr`
-                            : `${formatCurrency(row.annual_salary_cents)}/yr`}
-                        </td>
-                        <td className="num-col">
-                          {row.pay_type === "hourly"
-                            ? `${(row.overtime_multiplier_bp / 10000).toFixed(2)}x`
-                            : "—"}
-                        </td>
-                        <td>{row.reason || "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            <div className="form-actions modal-footer-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setHistoryEmpId(null)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        <EmployeeRateHistoryModal
+          employee={historyEmployee}
+          rows={rateHistoryRows}
+          onClose={() => setHistoryEmpId(null)}
+          onChanged={() => reloadRateHistory(historyEmployee.id)}
+        />
       )}
     </div>
   );

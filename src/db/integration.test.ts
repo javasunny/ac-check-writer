@@ -8,9 +8,11 @@ import { createRegularCheck } from "./checks";
 import { importChecksFromCsvRows } from "./csvImportDb";
 import {
   createEmployee,
+  deleteEmployeeRateHistory,
   listEmployeeRateHistory,
   saveYtdOpeningBalance,
   updateEmployee,
+  updateEmployeeRateHistory,
 } from "./employees";
 import { createPayee, listPayees } from "./payees";
 import {
@@ -39,6 +41,14 @@ import {
   getQuarterlyTaxSummaryReport,
 } from "./reports";
 
+const backfillRateHistorySql = readFileSync(
+  resolve(
+    process.cwd(),
+    "src-tauri/migrations/0006_backfill_employee_rate_history.sql"
+  ),
+  "utf-8"
+);
+
 const initialSql = [
   readFileSync(
     resolve(process.cwd(), "src-tauri/migrations/0001_initial.sql"),
@@ -60,6 +70,7 @@ const initialSql = [
     resolve(process.cwd(), "src-tauri/migrations/0005_timecards.sql"),
     "utf-8"
   ),
+  backfillRateHistorySql,
 ].join("\n");
 const wasmBuf = readFileSync(
   resolve(process.cwd(), "node_modules/sql.js/dist/sql-wasm.wasm")
@@ -524,5 +535,140 @@ describe("end-to-end SQLite integration", () => {
     const allDeds = await listDeductionTypes(db, profileId, true);
     expect(allDeds.find((d) => d.id === localDed.id)?.is_active).toBe(0);
     expect(allDeds.find((d) => d.id === k401Ded.id)?.is_active).toBe(0);
+  });
+
+  it("backfills legacy employee rate history and supports editing/deleting entries", async () => {
+    const db = await createMemorySqliteDb({ initialSql, wasmBinary });
+
+    const profileId = await createPayerProfile(
+      db,
+      {
+        type: "company",
+        name: "Backfill Test LLC",
+        address_line1: "100 Main St",
+        address_line2: "",
+        city: "Springfield",
+        state: "IL",
+        zip: "62701",
+        phone: "217-555-0199",
+        default_layout: "check-top",
+        offset_x_pt: 0,
+        offset_y_pt: 0,
+        signature_path: null,
+      },
+      {
+        bank_name: "Test Bank",
+        bank_address: "Chicago, IL",
+        routing_number: "021000021",
+        account_number: "9876543210",
+        next_check_number: 2001,
+      }
+    );
+
+    // 1. Legacy employee inserted directly without any rate history rows
+    const legacyInsert = await db.execute(
+      `INSERT INTO employees (
+        payer_profile_id, first_name, last_name, pay_frequency, pay_type,
+        hourly_rate_cents, annual_salary_cents, overtime_multiplier_bp, is_active, created_at
+      ) VALUES ($1, 'Legacy', 'Worker', 'weekly', 'hourly', 1800, 0, 15000, 1, '2026-03-15 10:00:00')`,
+      [profileId]
+    );
+    const legacyEmpId = Number(legacyInsert.lastInsertId);
+    expect(await listEmployeeRateHistory(db, legacyEmpId)).toHaveLength(0);
+
+    // Updating wage should backfill the prior $18.00 rate BEFORE logging $18.50
+    await updateEmployee(
+      db,
+      legacyEmpId,
+      {
+        first_name: "Legacy",
+        last_name: "Worker",
+        address_line1: "",
+        address_line2: "",
+        city: "",
+        state: "",
+        zip: "",
+        ssn: "",
+        pay_frequency: "weekly",
+        pay_type: "hourly",
+        hourly_rate_cents: 1850,
+        annual_salary_cents: 0,
+        overtime_multiplier_bp: 15000,
+        is_active: 1,
+      },
+      { effectiveDate: "2026-09-01", reason: "Merit raise" }
+    );
+
+    const legacyHist = await listEmployeeRateHistory(db, legacyEmpId);
+    expect(legacyHist).toHaveLength(2);
+    expect(legacyHist[0].hourly_rate_cents).toBe(1850);
+    expect(legacyHist[0].effective_date).toBe("2026-09-01");
+    expect(legacyHist[0].reason).toBe("Merit raise");
+    expect(legacyHist[1].hourly_rate_cents).toBe(1800);
+    expect(legacyHist[1].effective_date).toBe("2026-03-15");
+    expect(legacyHist[1].reason).toBe("Initial rate");
+
+    // 2. Migration 0006 backfills only employees with 0 history rows (no duplicates)
+    const legacyMigInsert = await db.execute(
+      `INSERT INTO employees (
+        payer_profile_id, first_name, last_name, pay_frequency, pay_type,
+        hourly_rate_cents, annual_salary_cents, overtime_multiplier_bp, is_active, created_at
+      ) VALUES ($1, 'Unmigrated', 'Employee', 'biweekly', 'hourly', 2200, 0, 15000, 1, '2026-02-01 08:30:00')`,
+      [profileId]
+    );
+    const unmigratedEmpId = Number(legacyMigInsert.lastInsertId);
+
+    const normalEmpId = await createEmployee(
+      db,
+      profileId,
+      {
+        first_name: "Normal",
+        last_name: "Employee",
+        address_line1: "",
+        address_line2: "",
+        city: "",
+        state: "",
+        zip: "",
+        ssn: "",
+        pay_frequency: "biweekly",
+        pay_type: "hourly",
+        hourly_rate_cents: 2400,
+        annual_salary_cents: 0,
+        overtime_multiplier_bp: 15000,
+        is_active: 1,
+      },
+      { effectiveDate: "2026-04-01", reason: "Offer letter" }
+    );
+
+    await db.execute(backfillRateHistorySql);
+    await db.execute(backfillRateHistorySql); // idempotent re-run
+
+    const unmigratedHist = await listEmployeeRateHistory(db, unmigratedEmpId);
+    expect(unmigratedHist).toHaveLength(1);
+    expect(unmigratedHist[0].hourly_rate_cents).toBe(2200);
+    expect(unmigratedHist[0].effective_date).toBe("2026-02-01");
+    expect(unmigratedHist[0].reason).toBe("Initial rate");
+
+    const normalHist = await listEmployeeRateHistory(db, normalEmpId);
+    expect(normalHist).toHaveLength(1);
+    expect(normalHist[0].reason).toBe("Offer letter");
+    expect(await listEmployeeRateHistory(db, legacyEmpId)).toHaveLength(2);
+
+    // 3. Editing effective date and reason on a history entry
+    const targetRowId = legacyHist[0].id;
+    await updateEmployeeRateHistory(db, targetRowId, {
+      effective_date: "2026-09-05",
+      reason: "  COLA adjustment  ",
+    });
+    const afterEdit = await listEmployeeRateHistory(db, legacyEmpId);
+    const edited = afterEdit.find((r) => r.id === targetRowId)!;
+    expect(edited.effective_date).toBe("2026-09-05");
+    expect(edited.reason).toBe("COLA adjustment");
+
+    // 4. Deleting a history entry
+    await deleteEmployeeRateHistory(db, legacyHist[1].id);
+    const afterDelete = await listEmployeeRateHistory(db, legacyEmpId);
+    expect(afterDelete).toHaveLength(1);
+    expect(afterDelete[0].id).toBe(targetRowId);
   });
 });

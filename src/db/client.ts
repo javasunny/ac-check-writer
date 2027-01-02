@@ -5,6 +5,7 @@ import rateHistorySql from "../../src-tauri/migrations/0002_employee_rate_histor
 import checkProSql from "../../src-tauri/migrations/0003_check_pro_fields.sql?raw";
 import categories1099Sql from "../../src-tauri/migrations/0004_categories_and_1099.sql?raw";
 import timecardsSql from "../../src-tauri/migrations/0005_timecards.sql?raw";
+import backfillRateHistorySql from "../../src-tauri/migrations/0006_backfill_employee_rate_history.sql?raw";
 import { createMemorySqliteDb } from "./browserSqlite";
 import type { SqlDb } from "./profiles";
 
@@ -29,7 +30,7 @@ export async function getDb(): Promise<SqlDb> {
         return db;
       }
       return createMemorySqliteDb({
-        initialSql: `${initialSql}\n${rateHistorySql}\n${checkProSql}\n${categories1099Sql}\n${timecardsSql}`,
+        initialSql: `${initialSql}\n${rateHistorySql}\n${checkProSql}\n${categories1099Sql}\n${timecardsSql}\n${backfillRateHistorySql}`,
         wasmUrl: "/sql-wasm.wasm",
       });
     })();

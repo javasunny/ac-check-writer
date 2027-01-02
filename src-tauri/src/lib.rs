@@ -298,6 +298,12 @@ pub fn run() {
             sql: include_str!("../migrations/0005_timecards.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 6,
+            description: "backfill_employee_rate_history",
+            sql: include_str!("../migrations/0006_backfill_employee_rate_history.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
