@@ -69,12 +69,21 @@ export async function importChecksFromCsvRows(
       }
 
       const words = amountToWords(row.amountCents);
+      const category = (row.category ?? "").trim();
+      if (category) {
+        await db.execute(
+          `INSERT OR IGNORE INTO expense_categories
+            (payer_profile_id, name, is_system, sort_order, is_active)
+           VALUES ($1, $2, 0, 200, 1)`,
+          [options.payerProfileId, category]
+        );
+      }
       await db.execute(
         `INSERT INTO checks (
           payer_profile_id, bank_account_id, check_number, check_date,
-          payee_name, payee_id, amount_cents, amount_words, memo,
+          payee_name, payee_id, amount_cents, amount_words, memo, category,
           check_type, paycheck_id, print_mode, layout_key, status
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'regular', NULL, 'blank', $10, 'printed')`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'regular', NULL, 'blank', $11, 'printed')`,
         [
           options.payerProfileId,
           options.bankAccountId,
@@ -85,6 +94,7 @@ export async function importChecksFromCsvRows(
           row.amountCents,
           words,
           row.memo,
+          category,
           options.layoutKey,
         ]
       );

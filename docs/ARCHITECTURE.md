@@ -24,7 +24,8 @@ ac-check-writer/
 │       ├── lib.rs              # Tauri app setup, backups, migrations, commands
 │       ├── macos_print.m       # Native macOS PDF printing bridge
 │       ├── lan_upload.rs       # Temporary LAN HTTP server for phone timecard scan
-│       └── email.rs            # SMTP (via curl) & macOS Mail.app email delivery
+│       ├── email.rs            # SMTP (via curl) & macOS Mail.app email delivery
+│       └── ocr.rs              # Native Rust OCR proxy (Gemini / OpenAI-compatible)
 └── scripts/                    # Version bump & SVG icon generation scripts
 ```
 
@@ -34,10 +35,11 @@ ac-check-writer/
 
 The app supports two SQLite backends so business logic and database integration tests run identically in Node/Vitest, browser dev mode, and the packaged desktop app:
 
-- **Desktop (Tauri):** `tauri-plugin-sql` executes migrations registered in `src-tauri/src/lib.rs` against an on-device SQLite file. Automatic startup backups and manual export/import live in the same module.
-- **Browser / Tests (`pnpm test`, `pnpm dev`):** `src/db/browserSqlite.ts` wraps `sql.js` (`public/sql-wasm.wasm`), and `src/db/client.ts` registers the exact same SQL files from `src-tauri/migrations/*.sql`.
+- **Desktop (Tauri):** `tauri-plugin-sql` executes migrations registered in `src-tauri/src/lib.rs` against an on-device SQLite file. Automatic `VACUUM INTO` startup backups, schema-version-checked restores, and stale temp-file cleanup live in the same module.
+- **Browser / Tests (`pnpm test`, `pnpm dev`):** `src/db/browserSqlite.ts` wraps `sql.js` (`public/sql-wasm.wasm`), and `src/db/migrations.ts` auto-discovers the exact same SQL files from `src-tauri/migrations/*.sql`.
+- **Historical Check Snapshots:** Newly issued checks freeze payer (including `ein`), bank, and payee mailing address inside `checks.render_snapshot_json`, and payroll deductions persist `deduction_code`. Legacy rows (`NULL` / empty) seamlessly fall back to live master tables.
 
-> **Invariant:** Every new file in `src-tauri/migrations/*.sql` must be registered in **both** `src-tauri/src/lib.rs` and `src/db/client.ts`.
+> **Invariant:** Never edit already-released files in `src-tauri/migrations/*.sql` (append strictly additive migrations only). Rust's parity test enforces that every `.sql` file in `src-tauri/migrations/` is registered sequentially in `build_migrations()`.
 
 ### 2. PDF, MICR & Printing
 

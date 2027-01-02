@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,6 +10,72 @@ use tauri::{AppHandle, Emitter};
 
 const MAX_BODY_BYTES: usize = 15 * 1024 * 1024; // 15 MB
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const MAX_CONCURRENT_CLIENTS: usize = 4;
+const MAX_INVALID_REQUESTS: usize = 20;
+
+fn normalize_allowed_image_mime(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        _ => None,
+    }
+}
+
+fn decode_base64_prefix(input: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(max_bytes);
+    let mut i = 0;
+    while i + 3 < clean.len() && out.len() < max_bytes {
+        let c0 = val(clean[i])?;
+        let c1 = val(clean[i + 1])?;
+        out.push((c0 << 2) | (c1 >> 4));
+        if clean[i + 2] != b'=' && out.len() < max_bytes {
+            let c2 = val(clean[i + 2])?;
+            out.push((c1 << 4) | (c2 >> 2));
+            if clean[i + 3] != b'=' && out.len() < max_bytes {
+                let c3 = val(clean[i + 3])?;
+                out.push((c2 << 6) | c3);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn has_valid_image_magic(mime: &str, data_base64: &str) -> bool {
+    let Some(prefix) = decode_base64_prefix(data_base64, 8) else {
+        return false;
+    };
+    match mime {
+        "image/jpeg" => prefix.len() >= 3 && prefix[0] == 0xff && prefix[1] == 0xd8 && prefix[2] == 0xff,
+        "image/png" => prefix.len() >= 8 && prefix[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+        _ => false,
+    }
+}
+
+struct ActiveClientGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct ActiveSession {
     token: String,
@@ -364,7 +430,13 @@ fn write_http_response(
     let _ = stream.flush();
 }
 
-fn handle_client(mut stream: TcpStream, expected_token: &str, app: &AppHandle) {
+fn handle_client(
+    mut stream: TcpStream,
+    expected_token: &str,
+    app: &AppHandle,
+    invalid_count: &AtomicUsize,
+    stop_flag: &AtomicBool,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
@@ -469,7 +541,26 @@ fn handle_client(mut stream: TcpStream, expected_token: &str, app: &AppHandle) {
         }
 
         match serde_json::from_slice::<TimecardPhotoPayload>(&body) {
-            Ok(payload) if !payload.data_base64.trim().is_empty() => {
+            Ok(mut payload) if !payload.data_base64.trim().is_empty() => {
+                let Some(safe_mime) = normalize_allowed_image_mime(&payload.mime) else {
+                    write_http_response(
+                        &mut stream,
+                        "415 Unsupported Media Type",
+                        "application/json",
+                        br#"{"ok":false,"error":"Only JPEG and PNG images are allowed"}"#,
+                    );
+                    return;
+                };
+                if !has_valid_image_magic(safe_mime, &payload.data_base64) {
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"ok":false,"error":"Image file signature does not match MIME type"}"#,
+                    );
+                    return;
+                }
+                payload.mime = safe_mime.to_string();
                 let _ = app.emit("timecard-photo-received", payload);
                 write_http_response(
                     &mut stream,
@@ -490,6 +581,10 @@ fn handle_client(mut stream: TcpStream, expected_token: &str, app: &AppHandle) {
         return;
     }
 
+    let misses = invalid_count.fetch_add(1, Ordering::SeqCst) + 1;
+    if misses >= MAX_INVALID_REQUESTS {
+        stop_flag.store(true, Ordering::SeqCst);
+    }
     write_http_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
 }
 
@@ -528,6 +623,8 @@ pub fn start_lan_upload_session(app: AppHandle) -> Result<LanUploadSessionInfo, 
     let url = format!("http://{ip}:{port}/u/{token}");
 
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let active_clients = Arc::new(AtomicUsize::new(0));
+    let invalid_requests = Arc::new(AtomicUsize::new(0));
     let thread_stop = Arc::clone(&stop_flag);
     let thread_token = token.clone();
     let start_time = Instant::now();
@@ -535,11 +632,27 @@ pub fn start_lan_upload_session(app: AppHandle) -> Result<LanUploadSessionInfo, 
     thread::spawn(move || {
         while !thread_stop.load(Ordering::SeqCst) && start_time.elapsed() < SESSION_TIMEOUT {
             match listener.accept() {
-                Ok((stream, _addr)) => {
+                Ok((mut stream, _addr)) => {
                     let _ = stream.set_nonblocking(false);
+                    if active_clients.load(Ordering::SeqCst) >= MAX_CONCURRENT_CLIENTS {
+                        write_http_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            "text/plain",
+                            b"Too many concurrent uploads",
+                        );
+                        continue;
+                    }
+                    active_clients.fetch_add(1, Ordering::SeqCst);
+                    let guard_counter = Arc::clone(&active_clients);
+                    let inv_counter = Arc::clone(&invalid_requests);
+                    let sf = Arc::clone(&thread_stop);
                     let app_clone = app.clone();
                     let tok = thread_token.clone();
-                    thread::spawn(move || handle_client(stream, &tok, &app_clone));
+                    thread::spawn(move || {
+                        let _guard = ActiveClientGuard(guard_counter);
+                        handle_client(stream, &tok, &app_clone, &inv_counter, &sf);
+                    });
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(80));
@@ -648,6 +761,22 @@ mod tests {
         assert_eq!(payload.file_name, "card.jpg");
         assert_eq!(payload.mime, "image/jpeg");
         assert_eq!(payload.data_base64, "YWJj");
+    }
+
+    #[test]
+    fn image_mime_and_magic_validation_enforce_jpeg_and_png() {
+        assert_eq!(normalize_allowed_image_mime("image/jpeg"), Some("image/jpeg"));
+        assert_eq!(normalize_allowed_image_mime("IMAGE/PNG"), Some("image/png"));
+        assert_eq!(normalize_allowed_image_mime("image/svg+xml"), None);
+        assert_eq!(normalize_allowed_image_mime("text/html"), None);
+
+        // FF D8 FF E0 -> "/9j/"
+        assert!(has_valid_image_magic("image/jpeg", "/9j/AA=="));
+        assert!(!has_valid_image_magic("image/jpeg", "YWJjZA=="));
+
+        // 89 50 4E 47 0D 0A 1A 0A -> "iVBORw0KGgo="
+        assert!(has_valid_image_magic("image/png", "iVBORw0KGgo="));
+        assert!(!has_valid_image_magic("image/png", "/9j/AA=="));
     }
 
     #[test]

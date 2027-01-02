@@ -57,7 +57,9 @@ export function PhoneScanModal({
           (event) => {
             if (!active) return;
             const { fileName, mime, dataBase64 } = event.payload;
-            const dataUrl = `data:${mime || "image/jpeg"};base64,${dataBase64}`;
+            const safeMime =
+              mime === "image/png" || mime === "image/jpeg" ? mime : "image/jpeg";
+            const dataUrl = `data:${safeMime};base64,${dataBase64}`;
             setReceivedCount((c) => c + 1);
             toast.success(`Received photo: ${fileName || "timecard.jpg"}`);
             onPhotoReceived({ dataUrl, fileName: fileName || "timecard.jpg" });

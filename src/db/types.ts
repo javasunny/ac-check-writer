@@ -20,6 +20,7 @@ export interface PayerProfile {
   id: number;
   type: PayerProfileType;
   name: string;
+  ein: string;
   address_line1: string;
   address_line2: string;
   city: string;
@@ -65,6 +66,28 @@ export interface Payee {
   created_at: string;
 }
 
+export interface CheckRenderSnapshot {
+  version: 1;
+  payer: {
+    type: PayerProfileType;
+    name: string;
+    ein?: string;
+    addressLine1: string;
+    addressLine2: string;
+    cityStateZip: string;
+    phone: string;
+    voidAfterDays: number;
+  };
+  bank: {
+    bankName: string;
+    bankAddress: string;
+    routingNumber: string;
+    fractionalNumber: string;
+    accountNumber: string;
+  };
+  payeeAddressLines?: string[];
+}
+
 export interface CheckRecord {
   id: number;
   payer_profile_id: number;
@@ -85,6 +108,7 @@ export interface CheckRecord {
   voided_at: string | null;
   void_reason: string | null;
   reprinted_from_check_id: number | null;
+  render_snapshot_json: string | null;
   created_at: string;
 }
 
@@ -194,10 +218,27 @@ export interface PaycheckDeduction {
   id: number;
   paycheck_id: number;
   deduction_type_id: number | null;
+  deduction_code: string;
   label: string;
   calc_mode: CalcMode;
   rate_bp: number;
   amount_cents: number;
+}
+
+export interface ExpenseCategory {
+  id: number;
+  payer_profile_id: number;
+  name: string;
+  is_system: 0 | 1;
+  sort_order: number;
+  is_active: 0 | 1;
+  created_at: string;
+}
+
+export interface PayrollDraftRecord {
+  payer_profile_id: number;
+  draft_json: string;
+  updated_at: string;
 }
 
 export interface PaycheckTimecard {

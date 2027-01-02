@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Migration `0007_phase2_foundation.sql` (strictly additive) adding `payer_profiles.ein`, `checks.render_snapshot_json`, `paycheck_deductions.deduction_code`, customizable `expense_categories`, and `payroll_drafts`.
+- Multi-bank account management modal (`BankAccountsModal`) accessible from **Settings → Payer Profiles → Banks** (add, edit, set default, and safely delete unreferenced accounts).
+- Customizable expense categories panel (`ExpenseCategoriesPanel`) under **Settings → Categories** supporting create, rename (with option to update existing checks & payees), and archive/restore.
+- Employer **EIN** field on company profiles and employer address + EIN on printed payroll stubs, plus overflow grouping (`Other (N more)`) when earnings or deductions exceed 8 rows.
+- Automatic payroll wizard draft persistence (`payroll_drafts`) with a **Start Fresh** button, plus clickable **Recent Pay Runs** detail modal (`PayRunDetailModal`) showing paychecks, saved timecards, and batch reprint.
+- Check Register bank account & category filters, reconciliation summary strip (**Active Total**, **Cleared**, **Outstanding**), post-issue **Category** / **Memo** editing in the detail drawer, and optional `category` column support in CSV import.
 - Unified frontend migration discovery (`src/db/migrations.ts`) and a Rust parity unit test ensuring every `src-tauri/migrations/*.sql` file is registered in sequence.
 - Historical database upgrade compatibility test suite (`src/db/compat.test.ts`) verifying upgrades from `0001_initial.sql`, report integrity, and backup schema-version validation.
 - One-click **Restore** action for each entry in **Recent Automatic Backups** (with pre-restore safety backup and automatic app relaunch).
@@ -34,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Portaled `DatePickerInput` calendar popovers to `document.body` with `position: fixed` so they are never clipped inside scrollable modals or tables.
 
 ### Security
+- Moved desktop timecard AI OCR HTTP requests into a Rust backend command (`src-tauri/src/ocr.rs`) using owner-only temporary config/payload files (`0600`) and header-based auth (no `?key=` in URLs), and tightened WebView CSP `connect-src` to `'self' ipc: http://ipc.localhost`.
+- Added strict SMTP host/email validation (blocking leading `-` flag injection) in `src-tauri/src/email.rs`, owner-only permissions on Mail.app attachments and non-macOS temporary print PDFs, and automatic startup cleanup of temporary files older than 1 hour.
+- Hardened the temporary LAN phone-scan upload server (`src-tauri/src/lan_upload.rs`) with a max concurrency limit (4), invalid-request session cutoff (20), MIME allowlist (`image/jpeg` / `image/png`), and binary magic-byte verification.
 - Neutralized spreadsheet formula injection prefixes (`=`, `+`, `@`, tab, CR, non-numeric `-`) in CSV exports while preserving legitimate negative numbers and currency strings.
 - Changed the AI OCR API Key in **Settings → AI OCR & CPA Email** to display a non-revealable masked preview (prefix + `****` + suffix, click to replace) without keeping the raw key in form state, preserving the saved key when left blank with an explicit **Clear Saved Key** button.
 - Removed the eye reveal toggle from the SMTP Password field in **Settings → AI OCR & CPA Email**, making it write-only and non-revealable with an explicit **Clear Saved Password** button while preserving the saved password when left blank.

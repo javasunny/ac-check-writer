@@ -85,7 +85,8 @@ export function CsvImportModal({
             <h2>Import Checks from CSV</h2>
             <p className="muted small">
               Expected columns:{" "}
-              <code>check_number,check_date,payee_name,amount,memo</code>
+              <code>check_number,check_date,payee_name,amount,memo</code>{" "}
+              (optional: <code>category</code>)
             </p>
           </div>
           <button type="button" className="btn btn-ghost" onClick={onClose}>

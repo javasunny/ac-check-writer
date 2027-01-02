@@ -29,10 +29,11 @@ AC Check Writer is designed as a **local-first desktop application**:
 - **Local Storage:** Check, payee, employee, payroll, and backup data are stored locally in an on-device SQLite database managed by Tauri (`src-tauri/src/lib.rs`).
 - **Auto-Updates (Outbound HTTPS):** In production builds, the app checks `https://github.com/javasunny/ac-check-writer/releases/latest/download/latest.json` on startup and when triggered manually in **Settings → About & Updates**. Updates are verified against the embedded Tauri updater public key before installation.
 - **Optional External Integrations (User-Configured):**
-  - **CPA Email Delivery:** Only connects out when you explicitly send or test an email using your configured SMTP server or macOS `Mail.app`.
-  - **Timecard AI OCR:** Only sends uploaded timecard images to an external API when you explicitly configure and invoke OCR.
-- **Optional Temporary LAN Upload Server:** The phone QR-scan timecard feature starts a short-lived local-network HTTP server (`src-tauri/src/lan_upload.rs`) only while the scan modal is open. Use it only on trusted local networks.
-- **Desktop Webview Content Security Policy (CSP):** The Tauri window enforces a restrictive CSP in `src-tauri/tauri.conf.json` (`script-src 'self'`, `base-uri 'self'`, `form-action 'self'`, and restricted `frame-src`/`object-src`/`connect-src` directives) to block remote or inline script execution while allowing local `blob:` PDF previews, `data:` assets, Tauri IPC, and user-configured HTTPS/localhost OCR endpoints.
+  - **CPA Email Delivery:** Only connects out when you explicitly send or test an email using your configured SMTP server (with strict host/address validation) or macOS `Mail.app` (with owner-only temporary attachment permissions).
+  - **Timecard AI OCR:** On desktop, requests are executed natively by the Rust backend (`src-tauri/src/ocr.rs`) using owner-only temporary config/body files (`0600`), header-based authentication (`x-goog-api-key` / `Authorization: Bearer`), and HTTPS/localhost URL validation—only when you explicitly configure and invoke OCR.
+- **Optional Temporary LAN Upload Server:** The phone QR-scan timecard feature starts a short-lived local-network HTTP server (`src-tauri/src/lan_upload.rs`) only while the scan modal is open, enforcing concurrent connection limits (4), invalid-request termination (20), and JPEG/PNG MIME + magic-byte checks. Use it only on trusted local networks.
+- **Temporary File Hygiene:** Temporary print PDFs (non-macOS), Mail.app attachments, and transient OCR/SMTP config files use owner-only permissions on Unix and stale files older than 1 hour are automatically purged on app startup.
+- **Desktop Webview Content Security Policy (CSP):** The Tauri window enforces a restrictive CSP in `src-tauri/tauri.conf.json` (`script-src 'self'`, `base-uri 'self'`, `form-action 'self'`, `connect-src 'self' ipc: http://ipc.localhost`) to block remote scripts and direct external network requests from the WebView while allowing local `blob:` PDF previews, `data:` assets, and Tauri IPC.
 
 ## Unsigned Installers & Source Verification
 

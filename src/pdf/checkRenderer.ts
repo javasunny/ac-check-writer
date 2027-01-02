@@ -45,6 +45,7 @@ export function formatPayeeAddressLines(payee: {
 export interface CheckRenderPayer {
   type: PayerProfileType;
   name: string;
+  ein?: string;
   addressLine1: string;
   addressLine2?: string;
   cityStateZip: string;

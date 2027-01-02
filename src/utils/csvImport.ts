@@ -7,6 +7,7 @@ export interface ParsedCheckCsvRow {
   payeeName: string;
   amountCents: number;
   memo: string;
+  category?: string;
 }
 
 export interface CsvParseResult {
@@ -134,6 +135,7 @@ export function parseChecksCsv(text: string): CsvParseResult {
   const idxPayee = headers.indexOf("payee_name");
   const idxAmt = headers.indexOf("amount");
   const idxMemo = headers.indexOf("memo");
+  const idxCategory = headers.indexOf("category");
 
   const rows: ParsedCheckCsvRow[] = [];
   const errors: string[] = [];
@@ -149,6 +151,7 @@ export function parseChecksCsv(text: string): CsvParseResult {
     const payeeName = (cols[idxPayee] ?? "").trim();
     const rawAmt = (cols[idxAmt] ?? "").trim();
     const memo = idxMemo >= 0 ? (cols[idxMemo] ?? "").trim() : "";
+    const category = idxCategory >= 0 ? (cols[idxCategory] ?? "").trim() : "";
 
     if (!checkNumber) {
       errors.push(`Row ${rowNumber}: missing check_number.`);
@@ -176,6 +179,7 @@ export function parseChecksCsv(text: string): CsvParseResult {
       payeeName,
       amountCents,
       memo,
+      ...(category ? { category } : {}),
     });
     totalCents += amountCents;
     payeeSet.add(payeeName);

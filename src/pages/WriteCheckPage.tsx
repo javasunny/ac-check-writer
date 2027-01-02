@@ -3,6 +3,7 @@ import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
 import { PayeeCombobox } from "../components/PayeeCombobox";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
+import { listExpenseCategories } from "../db/categories";
 import {
   createRegularCheck,
   hasDuplicateCheckNumber,
@@ -11,6 +12,7 @@ import {
 import { getDb } from "../db/client";
 import { createPayee, listPayees } from "../db/payees";
 import { listBankAccounts } from "../db/profiles";
+import { buildCheckRenderSnapshot } from "../db/snapshots";
 import type {
   BankAccount,
   CheckRecord,
@@ -33,11 +35,13 @@ import {
   parseDollarsToCents,
 } from "../utils/amountToWords";
 import {
-  EXPENSE_CATEGORIES,
   formatCurrencyInput,
   formatUsPhone,
 } from "../utils/formatters";
-import { isImageDataUrl, loadSignatureImage } from "../utils/signatureFile";
+import {
+  loadImagePreviewUrl,
+  loadSignatureImage,
+} from "../utils/signatureFile";
 
 export interface DuplicateCheckDraft {
   bankAccountId: number;
@@ -80,6 +84,9 @@ export function WriteCheckPage({
   const [selectedBankId, setSelectedBankId] = useState<number | null>(null);
   const [payees, setPayees] = useState<Payee[]>([]);
   const [recentChecks, setRecentChecks] = useState<CheckRecord[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState<string | null>(null);
+  const [signaturePreviewUrl, setSignaturePreviewUrl] = useState<string | null>(null);
 
   const [checkNumber, setCheckNumber] = useState("");
   const [duplicateWarning, setDuplicateWarning] = useState(false);
@@ -128,14 +135,16 @@ export function WriteCheckPage({
 
   async function reloadData(preferredBankId?: number) {
     const db = await getDb();
-    const [accounts, payeeRows, recent] = await Promise.all([
+    const [accounts, payeeRows, recent, catRows] = await Promise.all([
       listBankAccounts(db, activeProfile.id),
       listPayees(db, activeProfile.id),
       listRecentChecks(db, activeProfile.id, 8),
+      listExpenseCategories(db, activeProfile.id, false),
     ]);
     setBankAccounts(accounts);
     setPayees(payeeRows);
     setRecentChecks(recent);
+    setCategories(catRows.map((c) => c.name));
 
     const targetId = preferredBankId ?? selectedBankId;
     const bank = accounts.find((b) => b.id === targetId) ?? accounts[0] ?? null;
@@ -144,6 +153,29 @@ export function WriteCheckPage({
       setCheckNumber(String(bank.next_check_number));
     }
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      loadImagePreviewUrl(activeProfile.logo_path),
+      loadImagePreviewUrl(activeProfile.signature_path),
+    ])
+      .then(([logoUrl, sigUrl]) => {
+        if (!cancelled) {
+          setLogoPreviewUrl(logoUrl);
+          setSignaturePreviewUrl(sigUrl);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLogoPreviewUrl(null);
+          setSignaturePreviewUrl(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfile.logo_path, activeProfile.signature_path]);
 
   useEffect(() => {
     setLayoutKey(activeProfile.default_layout);
@@ -294,6 +326,7 @@ export function WriteCheckPage({
       payer: {
         type: activeProfile.type,
         name: activeProfile.name,
+        ein: activeProfile.ein || "",
         addressLine1: activeProfile.address_line1,
         addressLine2: activeProfile.address_line2,
         cityStateZip: payerCityStateZip,
@@ -396,6 +429,11 @@ export function WriteCheckPage({
             default_memo: item.memo ?? "",
           });
         }
+        const snapshotJson = buildCheckRenderSnapshot({
+          payer: activeProfile,
+          bank: selectedBank,
+          payeeAddressLines: item.payeeAddressLines,
+        });
         await createRegularCheck(db, {
           payer_profile_id: activeProfile.id,
           bank_account_id: selectedBank.id,
@@ -408,6 +446,7 @@ export function WriteCheckPage({
           category,
           print_mode: printMode,
           layout_key: layoutKey,
+          render_snapshot_json: snapshotJson,
         });
       }
 
@@ -523,11 +562,14 @@ export function WriteCheckPage({
               onChange={(e) => setCategory(e.target.value)}
             >
               <option value="">Uncategorized</option>
-              {EXPENSE_CATEGORIES.map((cat) => (
+              {categories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
               ))}
+              {category && !categories.includes(category) && (
+                <option value={category}>{category} (Archived)</option>
+              )}
             </select>
           </label>
         </div>
@@ -535,18 +577,29 @@ export function WriteCheckPage({
         <div className="check-canvas">
           <div className="check-top-row">
             <div className="check-payer-block">
-              <div className="check-payer-name">{activeProfile.name}</div>
-              {activeProfile.address_line1 && (
-                <div>{activeProfile.address_line1}</div>
-              )}
-              {(activeProfile.address_line2 || payerCityStateZip) && (
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                {logoPreviewUrl && (
+                  <img
+                    src={logoPreviewUrl}
+                    alt={`${activeProfile.name} logo`}
+                    style={{ maxWidth: 42, maxHeight: 32, objectFit: "contain", flexShrink: 0 }}
+                  />
+                )}
                 <div>
-                  {[activeProfile.address_line2, payerCityStateZip]
-                    .filter(Boolean)
-                    .join(", ")}
+                  <div className="check-payer-name">{activeProfile.name}</div>
+                  {activeProfile.address_line1 && (
+                    <div>{activeProfile.address_line1}</div>
+                  )}
+                  {(activeProfile.address_line2 || payerCityStateZip) && (
+                    <div>
+                      {[activeProfile.address_line2, payerCityStateZip]
+                        .filter(Boolean)
+                        .join(", ")}
+                    </div>
+                  )}
+                  {formattedPayerPhone && <div>{formattedPayerPhone}</div>}
                 </div>
-              )}
-              {formattedPayerPhone && <div>{formattedPayerPhone}</div>}
+              </div>
             </div>
 
             <div className="check-bank-block">
@@ -685,10 +738,10 @@ export function WriteCheckPage({
                 </div>
               )}
               <div className="check-signature-line">
-                {isImageDataUrl(activeProfile.signature_path) ? (
+                {signaturePreviewUrl ? (
                   <img
                     className="check-signature-img"
-                    src={activeProfile.signature_path}
+                    src={signaturePreviewUrl}
                     alt="Authorized signature"
                   />
                 ) : activeProfile.signature_path ? (

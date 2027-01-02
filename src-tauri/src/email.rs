@@ -105,6 +105,67 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn set_owner_only_dir_perms(path: &PathBuf) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o700);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn validate_smtp_host(host: &str) -> Result<(), String> {
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+    {
+        return Err("Invalid SMTP host.".to_string());
+    }
+    Ok(())
+}
+
+fn validate_email_address(addr: &str) -> Result<(), String> {
+    let trimmed = addr.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("Invalid email address: {trimmed}"));
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return Err(format!("Invalid email address: {trimmed}"));
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') || !domain.contains('.') {
+        return Err(format!("Invalid email address: {trimmed}"));
+    }
+    Ok(())
+}
+
+fn parse_and_validate_email_list(raw: &str, required: bool) -> Result<Vec<String>, String> {
+    let addrs: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if required && addrs.is_empty() {
+        return Err("From Email and To Email are required.".to_string());
+    }
+    for addr in &addrs {
+        validate_email_address(addr)?;
+    }
+    Ok(addrs)
+}
+
 fn escape_curl_config_value(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -151,9 +212,10 @@ fn send_smtp_email_blocking(input: SendSmtpEmailInput) -> Result<(), String> {
     if host.is_empty() || input.port == 0 {
         return Err("SMTP host and port are required.".to_string());
     }
-    if from_email.is_empty() || to_email.is_empty() {
-        return Err("From Email and To Email are required.".to_string());
-    }
+    validate_smtp_host(&host)?;
+    validate_email_address(&from_email)?;
+    let to_list = parse_and_validate_email_list(&to_email, true)?;
+    let cc_list = parse_and_validate_email_list(&cc_email, false)?;
 
     let safe_attachment = sanitize_filename(&input.attachment_name);
     let boundary = format!("----=_ACCheckWriter_{}", unique_stamp());
@@ -202,6 +264,7 @@ fn send_smtp_email_blocking(input: SendSmtpEmailInput) -> Result<(), String> {
 
     let tmp_dir = std::env::temp_dir().join("ac-check-writer-mail");
     fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    set_owner_only_dir_perms(&tmp_dir);
     let stamp = unique_stamp();
     let mime_path = tmp_dir.join(format!("msg_{stamp}.eml"));
     let cfg_path = tmp_dir.join(format!("cfg_{stamp}.txt"));
@@ -245,10 +308,10 @@ fn send_smtp_email_blocking(input: SendSmtpEmailInput) -> Result<(), String> {
         cmd.arg("--ssl-reqd");
     }
     cmd.args(["--mail-from", &from_email]);
-    for addr in to_email.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    for addr in &to_list {
         cmd.args(["--mail-rcpt", addr]);
     }
-    for addr in cc_email.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    for addr in &cc_list {
         cmd.args(["--mail-rcpt", addr]);
     }
     cmd.arg("--upload-file").arg(&mime_path);
@@ -294,9 +357,11 @@ fn draft_email_in_mail_app_blocking(
         .join("ac-check-writer")
         .join("email-attachments");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    set_owner_only_dir_perms(&dir);
     let safe_name = sanitize_filename(&attachment_name);
     let attach_path = dir.join(&safe_name);
     fs::write(&attach_path, &attachment_bytes).map_err(|e| e.to_string())?;
+    set_owner_only_perms(&attach_path);
 
     #[cfg(target_os = "macos")]
     {
@@ -467,6 +532,28 @@ mod tests {
         let mut empty_to = sample_smtp_input();
         empty_to.to_email = "\n".to_string();
         assert!(send_smtp_email_blocking(empty_to).is_err());
+
+        let mut flag_host = sample_smtp_input();
+        flag_host.host = "--config".to_string();
+        assert!(send_smtp_email_blocking(flag_host).is_err());
+
+        let mut flag_from = sample_smtp_input();
+        flag_from.from_email = "-evil@example.com".to_string();
+        assert!(send_smtp_email_blocking(flag_from).is_err());
+
+        let mut bad_cc = sample_smtp_input();
+        bad_cc.cc_email = "good@example.com, not-an-email".to_string();
+        assert!(send_smtp_email_blocking(bad_cc).is_err());
+    }
+
+    #[test]
+    fn validate_smtp_host_and_email_address_reject_injection() {
+        assert!(validate_smtp_host("smtp.gmail.com").is_ok());
+        assert!(validate_smtp_host("-oProxyCommand=id").is_err());
+        assert!(validate_smtp_host("smtp.gmail.com/path").is_err());
+        assert!(validate_email_address("cpa@example.com").is_ok());
+        assert!(validate_email_address("-a@example.com").is_err());
+        assert!(validate_email_address("missing-at.example.com").is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@ import initSqlJs from "sql.js";
 import { describe, expect, it } from "vitest";
 import { validateBackupSqliteBytes } from "./backup";
 import { createMemorySqliteDb } from "./browserSqlite";
+import { listExpenseCategories } from "./categories";
 import { listEmployeeRateHistory } from "./employees";
 import { LATEST_MIGRATION_VERSION, MIGRATIONS } from "./migrations";
 import {
@@ -15,6 +16,7 @@ import {
   getEmployeeAnnualSummaryReport,
   getQuarterlyTaxSummaryReport,
 } from "./reports";
+import { parseCheckRenderSnapshot } from "./snapshots";
 
 const wasmBuf = readFileSync(
   resolve(process.cwd(), "node_modules/sql.js/dist/sql-wasm.wasm")
@@ -197,6 +199,22 @@ describe("historical database compatibility & backup validation", () => {
     // Verify 1099 report works cleanly on upgraded legacy DB (0 rows since flag defaults to 0)
     const nec = await get1099NecSummaryReport(db, profileId, 2026);
     expect(nec).toHaveLength(0);
+
+    // Verify Phase 2 migration 0007 seeded default expense categories and preserved legacy snapshot NULL
+    const cats = await listExpenseCategories(db, profileId, true);
+    expect(cats.length).toBeGreaterThanOrEqual(14);
+    expect(cats.some((c) => c.name === "Rent")).toBe(true);
+
+    const legacySnapRow = await db.select<{ render_snapshot_json: string | null }[]>(
+      `SELECT render_snapshot_json FROM checks WHERE check_number = '1001'`
+    );
+    expect(legacySnapRow[0]?.render_snapshot_json).toBeNull();
+    expect(parseCheckRenderSnapshot(legacySnapRow[0]?.render_snapshot_json)).toBeNull();
+
+    // Verify deduction_code snapshot survives deleting the deduction_types row
+    await db.execute(`DELETE FROM deduction_types WHERE id = $1`, [Number(stateDed.lastInsertId)]);
+    const annualAfterDelete = await getEmployeeAnnualSummaryReport(db, profileId, 2026);
+    expect(annualAfterDelete[0].state_tax_cents).toBe(11880);
   });
 
   it("validates SQLite backups and rejects corrupted or newer-schema files", async () => {

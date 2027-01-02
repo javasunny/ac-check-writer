@@ -4,6 +4,8 @@ import type { CheckRecord, CheckStatus, CheckType } from "./types";
 
 export interface CheckRegisterFilter {
   payerProfileId: number;
+  bankAccountId?: number | "all";
+  category?: string;
   status?: CheckStatus | "all";
   checkType?: CheckType | "all";
   startDate?: string;
@@ -19,6 +21,16 @@ export async function listChecks(
   const params: unknown[] = [filter.payerProfileId];
   let idx = 2;
 
+  if (filter.bankAccountId && filter.bankAccountId !== "all") {
+    conditions.push(`bank_account_id = $${idx++}`);
+    params.push(filter.bankAccountId);
+  }
+  if (filter.category === "__uncategorized__") {
+    conditions.push(`trim(category) = ''`);
+  } else if (filter.category && filter.category !== "all") {
+    conditions.push(`category = $${idx++}`);
+    params.push(filter.category);
+  }
   if (filter.status && filter.status !== "all") {
     conditions.push(`status = $${idx++}`);
     params.push(filter.status);
@@ -47,6 +59,20 @@ export async function listChecks(
      WHERE ${conditions.join(" AND ")}
      ORDER BY check_date DESC, id DESC`,
     params
+  );
+}
+
+export async function updateCheckMetadata(
+  db: SqlDb,
+  checkId: number,
+  input: { category: string; memo: string }
+): Promise<void> {
+  await db.execute(
+    `UPDATE checks
+     SET category = $1,
+         memo = $2
+     WHERE id = $3`,
+    [input.category.trim(), input.memo.trim(), checkId]
   );
 }
 
@@ -145,8 +171,8 @@ export async function voidCheck(
             payer_profile_id, bank_account_id, check_number, check_date,
             payee_name, payee_id, amount_cents, amount_words, memo, category,
             check_type, paycheck_id, print_mode, layout_key, status,
-            reprinted_from_check_id
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13, 'printed', $14)`,
+            reprinted_from_check_id, render_snapshot_json
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13, 'printed', $14, $15)`,
           [
             original.payer_profile_id,
             original.bank_account_id,
@@ -162,6 +188,7 @@ export async function voidCheck(
             original.print_mode,
             original.layout_key,
             original.id,
+            original.render_snapshot_json ?? null,
           ]
         );
         reprintedCheckId = Number(newCheckRes.lastInsertId);
@@ -238,6 +265,7 @@ export async function voidCheck(
             const deductions = await db.select<
               {
                 deduction_type_id: number | null;
+                deduction_code: string;
                 label: string;
                 calc_mode: "fixed" | "percent";
                 rate_bp: number;
@@ -248,11 +276,12 @@ export async function voidCheck(
             for (const d of deductions) {
               await db.execute(
                 `INSERT INTO paycheck_deductions
-                  (paycheck_id, deduction_type_id, label, calc_mode, rate_bp, amount_cents)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                  (paycheck_id, deduction_type_id, deduction_code, label, calc_mode, rate_bp, amount_cents)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
                 [
                   reprintedPaycheckId,
                   d.deduction_type_id,
+                  d.deduction_code ?? "",
                   d.label,
                   d.calc_mode,
                   d.rate_bp,

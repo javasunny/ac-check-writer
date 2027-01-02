@@ -1,5 +1,6 @@
 mod email;
 mod lan_upload;
+mod ocr;
 
 use serde::Serialize;
 use std::ffi::OsString;
@@ -7,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -451,8 +452,10 @@ async fn print_pdf(
 
         let dir = std::env::temp_dir().join("ac-check-writer");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        set_owner_only_dir_perms(&dir);
         let dest = dir.join(format!("{}_{}", now_stamp(), safe_name));
         fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+        set_owner_only_file_perms(&dest);
 
         #[cfg(target_os = "windows")]
         {
@@ -480,6 +483,37 @@ async fn print_pdf(
         }
 
         Ok("external".to_string())
+    }
+}
+
+fn cleanup_stale_temp_files_in_dir(dir: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            cleanup_stale_temp_files_in_dir(&path, max_age);
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .map(|age| age >= max_age)
+            .unwrap_or(false);
+        if is_stale {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn cleanup_stale_temp_files(max_age: Duration) {
+    let tmp = std::env::temp_dir();
+    for sub in ["ac-check-writer", "ac-check-writer-mail", "ac-check-writer-ocr"] {
+        cleanup_stale_temp_files_in_dir(&tmp.join(sub), max_age);
     }
 }
 
@@ -521,6 +555,12 @@ fn build_migrations() -> Vec<Migration> {
             sql: include_str!("../migrations/0006_backfill_employee_rate_history.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 7,
+            description: "phase2_foundation",
+            sql: include_str!("../migrations/0007_phase2_foundation.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -529,6 +569,10 @@ pub fn run() {
     let migrations = build_migrations();
 
     tauri::Builder::default()
+        .setup(|_app| {
+            cleanup_stale_temp_files(Duration::from_secs(3600));
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -554,7 +598,8 @@ pub fn run() {
             lan_upload::start_lan_upload_session,
             lan_upload::stop_lan_upload_session,
             email::send_smtp_email,
-            email::draft_email_in_mail_app
+            email::draft_email_in_mail_app,
+            ocr::run_timecard_ocr
         ])
         .run(tauri::generate_context!())
         .expect("error while running AC Check Writer");
@@ -667,6 +712,32 @@ mod tests {
             .collect();
         assert_eq!(remaining_db.len(), 2);
         assert!(non_db.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_temp_files_in_dir_removes_expired_entries_recursively() {
+        let dir = std::env::temp_dir().join(format!(
+            "ac-check-writer-cleanup-{}-{}",
+            std::process::id(),
+            unique_nanos()
+        ));
+        let sub = dir.join("email-attachments");
+        fs::create_dir_all(&sub).unwrap();
+        let old_file = dir.join("old.pdf");
+        let nested_old = sub.join("report.xlsx");
+        fs::write(&old_file, b"pdf").unwrap();
+        fs::write(&nested_old, b"xlsx").unwrap();
+
+        std::thread::sleep(Duration::from_millis(30));
+        let fresh_file = dir.join("fresh.pdf");
+        fs::write(&fresh_file, b"new").unwrap();
+
+        cleanup_stale_temp_files_in_dir(&dir, Duration::from_millis(20));
+        assert!(!old_file.exists());
+        assert!(!nested_old.exists());
+        assert!(fresh_file.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

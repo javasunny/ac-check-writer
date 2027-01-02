@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useFeedback } from "../components/FeedbackProvider";
 import { StateSelect } from "../components/StateSelect";
+import { listExpenseCategories } from "../db/categories";
 import { getDb } from "../db/client";
 import {
   createPayee,
@@ -12,7 +13,6 @@ import {
 import type { Payee, PayerProfile } from "../db/types";
 import {
   detectTaxIdKind,
-  EXPENSE_CATEGORIES,
   formatEin,
   formatSsn,
   validateTaxId,
@@ -40,6 +40,7 @@ const EMPTY_PAYEE: PayeeInput = {
 export function PayeesPage({ activeProfile }: PayeesPageProps) {
   const { toast, confirm } = useFeedback();
   const [payees, setPayees] = useState<Payee[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -52,7 +53,12 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
 
   async function reload(term = search) {
     const db = await getDb();
-    setPayees(await listPayees(db, activeProfile.id, term));
+    const [payeeRows, catRows] = await Promise.all([
+      listPayees(db, activeProfile.id, term),
+      listExpenseCategories(db, activeProfile.id, false),
+    ]);
+    setPayees(payeeRows);
+    setCategories(catRows.map((c) => c.name));
   }
 
   useEffect(() => {
@@ -372,11 +378,16 @@ export function PayeesPage({ activeProfile }: PayeesPageProps) {
                     }
                   >
                     <option value="">Uncategorized</option>
-                    {EXPENSE_CATEGORIES.map((cat) => (
+                    {categories.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
                     ))}
+                    {form.default_category && !categories.includes(form.default_category) && (
+                      <option value={form.default_category}>
+                        {form.default_category} (Archived)
+                      </option>
+                    )}
                   </select>
                 </label>
                 <div className="field col-4">

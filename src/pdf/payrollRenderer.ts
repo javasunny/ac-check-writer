@@ -364,16 +364,30 @@ function drawPayrollStub(
   });
 
   // Header row
-  page.drawText(`${payer.name} — PAY STUB (${stubLabel})`, {
+  const einSuffix = payer.ein?.trim() ? `  ·  EIN: ${payer.ein.trim()}` : "";
+  page.drawText(`${payer.name}${einSuffix} — PAY STUB (${stubLabel})`, {
     x: leftX,
-    y: topY - 24,
-    size: 9.5,
+    y: topY - 22,
+    size: 9,
     font: fontBold,
     color: BLACK,
   });
-  drawRight(page, `Check #: ${item.checkNumber}`, rightX, topY - 24, 9.5, fontBold, BLACK);
+  drawRight(page, `Check #: ${item.checkNumber}`, rightX, topY - 22, 9.5, fontBold, BLACK);
 
-  const infoY = topY - 38;
+  const employerAddr = [payer.addressLine1, payer.addressLine2, payer.cityStateZip]
+    .filter(Boolean)
+    .join(", ");
+  if (employerAddr) {
+    page.drawText(fitText(employerAddr, fontRegular, 6.8, 360), {
+      x: leftX,
+      y: topY - 31,
+      size: 6.8,
+      font: fontRegular,
+      color: MUTED,
+    });
+  }
+
+  const infoY = topY - (employerAddr ? 42 : 38);
   page.drawText(`Employee: ${item.employeeName}`, {
     x: leftX,
     y: infoY,
@@ -435,55 +449,130 @@ function drawPayrollStub(
     color: LIGHT_RULE,
   });
 
-  // Collect earnings rows (include YTD-only items if any)
-  const earningLabels = Array.from(
+  // Collect earnings rows (include YTD-only items if any, rolling 8+ into "Other (N more)")
+  const allEarningLabels = Array.from(
     new Set([
       ...item.computed.earnings.map((e) => e.label),
       ...Object.keys(item.ytd.earningsByLabel),
     ])
-  ).slice(0, 8);
+  );
+  const maxStubRows = 8;
+  const earningDisplayRows: Array<{
+    label: string;
+    hoursHundredths: number;
+    rateCents: number;
+    curCents: number;
+    ytdCents: number;
+  }> = [];
+  if (allEarningLabels.length <= maxStubRows) {
+    for (const label of allEarningLabels) {
+      const cur = item.computed.earnings.find((e) => e.label === label);
+      earningDisplayRows.push({
+        label,
+        hoursHundredths: cur?.hoursHundredths ?? 0,
+        rateCents: cur?.rateCents ?? 0,
+        curCents: cur?.amountCents ?? 0,
+        ytdCents: item.ytd.earningsByLabel[label] ?? cur?.amountCents ?? 0,
+      });
+    }
+  } else {
+    for (const label of allEarningLabels.slice(0, maxStubRows - 1)) {
+      const cur = item.computed.earnings.find((e) => e.label === label);
+      earningDisplayRows.push({
+        label,
+        hoursHundredths: cur?.hoursHundredths ?? 0,
+        rateCents: cur?.rateCents ?? 0,
+        curCents: cur?.amountCents ?? 0,
+        ytdCents: item.ytd.earningsByLabel[label] ?? cur?.amountCents ?? 0,
+      });
+    }
+    const overflow = allEarningLabels.slice(maxStubRows - 1);
+    let otherCur = 0;
+    let otherYtd = 0;
+    for (const label of overflow) {
+      const cur = item.computed.earnings.find((e) => e.label === label);
+      otherCur += cur?.amountCents ?? 0;
+      otherYtd += item.ytd.earningsByLabel[label] ?? cur?.amountCents ?? 0;
+    }
+    earningDisplayRows.push({
+      label: `Other (${overflow.length} more)`,
+      hoursHundredths: 0,
+      rateCents: 0,
+      curCents: otherCur,
+      ytdCents: otherYtd,
+    });
+  }
 
   let ey = headerY - 16;
-  for (const label of earningLabels) {
-    const cur = item.computed.earnings.find((e) => e.label === label);
-    const ytdAmt = item.ytd.earningsByLabel[label] ?? cur?.amountCents ?? 0;
-    page.drawText(fitText(label, fontRegular, 7.5, 92), {
+  for (const row of earningDisplayRows) {
+    page.drawText(fitText(row.label, fontRegular, 7.5, 92), {
       x: leftX,
       y: ey,
       size: 7.5,
       font: fontRegular,
       color: DARK,
     });
-    if (cur && cur.hoursHundredths > 0) {
-      drawRight(page, formatHoursHundredths(cur.hoursHundredths), leftX + 128, ey, 7.5, fontRegular);
-      drawRight(page, formatCurrency(cur.rateCents), leftX + 170, ey, 7.5, fontRegular);
+    if (row.hoursHundredths > 0) {
+      drawRight(page, formatHoursHundredths(row.hoursHundredths), leftX + 128, ey, 7.5, fontRegular);
+      drawRight(page, formatCurrency(row.rateCents), leftX + 170, ey, 7.5, fontRegular);
     }
-    drawRight(page, cur ? formatCurrency(cur.amountCents) : "$0.00", leftX + 218, ey, 7.5, fontRegular);
-    drawRight(page, formatCurrency(ytdAmt), midX - 10, ey, 7.5, fontRegular, MUTED);
+    drawRight(page, formatCurrency(row.curCents), leftX + 218, ey, 7.5, fontRegular);
+    drawRight(page, formatCurrency(row.ytdCents), midX - 10, ey, 7.5, fontRegular, MUTED);
     ey -= 13;
   }
 
-  // Collect deductions rows
-  const dedLabels = Array.from(
+  // Collect deductions rows (rolling 8+ into "Other (N more)")
+  const allDedLabels = Array.from(
     new Set([
       ...item.computed.deductions.map((d) => d.label),
       ...Object.keys(item.ytd.deductionsByLabel),
     ])
-  ).slice(0, 8);
+  );
+  const dedDisplayRows: Array<{ label: string; curCents: number; ytdCents: number }> = [];
+  if (allDedLabels.length <= maxStubRows) {
+    for (const label of allDedLabels) {
+      const cur = item.computed.deductions.find((d) => d.label === label);
+      dedDisplayRows.push({
+        label,
+        curCents: cur?.amountCents ?? 0,
+        ytdCents: item.ytd.deductionsByLabel[label] ?? cur?.amountCents ?? 0,
+      });
+    }
+  } else {
+    for (const label of allDedLabels.slice(0, maxStubRows - 1)) {
+      const cur = item.computed.deductions.find((d) => d.label === label);
+      dedDisplayRows.push({
+        label,
+        curCents: cur?.amountCents ?? 0,
+        ytdCents: item.ytd.deductionsByLabel[label] ?? cur?.amountCents ?? 0,
+      });
+    }
+    const overflow = allDedLabels.slice(maxStubRows - 1);
+    let otherCur = 0;
+    let otherYtd = 0;
+    for (const label of overflow) {
+      const cur = item.computed.deductions.find((d) => d.label === label);
+      otherCur += cur?.amountCents ?? 0;
+      otherYtd += item.ytd.deductionsByLabel[label] ?? cur?.amountCents ?? 0;
+    }
+    dedDisplayRows.push({
+      label: `Other (${overflow.length} more)`,
+      curCents: otherCur,
+      ytdCents: otherYtd,
+    });
+  }
 
   let dy = headerY - 16;
-  for (const label of dedLabels) {
-    const cur = item.computed.deductions.find((d) => d.label === label);
-    const ytdAmt = item.ytd.deductionsByLabel[label] ?? cur?.amountCents ?? 0;
-    page.drawText(fitText(label, fontRegular, 7.5, 130), {
+  for (const row of dedDisplayRows) {
+    page.drawText(fitText(row.label, fontRegular, 7.5, 130), {
       x: midX + 6,
       y: dy,
       size: 7.5,
       font: fontRegular,
       color: DARK,
     });
-    drawRight(page, cur ? formatCurrency(cur.amountCents) : "$0.00", rightX - 64, dy, 7.5, fontRegular);
-    drawRight(page, formatCurrency(ytdAmt), rightX, dy, 7.5, fontRegular, MUTED);
+    drawRight(page, formatCurrency(row.curCents), rightX - 64, dy, 7.5, fontRegular);
+    drawRight(page, formatCurrency(row.ytdCents), rightX, dy, 7.5, fontRegular, MUTED);
     dy -= 13;
   }
 

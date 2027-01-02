@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { BankAccountsModal } from "../components/BankAccountsModal";
+import { ExpenseCategoriesPanel } from "../components/ExpenseCategoriesPanel";
 import { useFeedback } from "../components/FeedbackProvider";
 import { checkForUpdate, installUpdate, type UpdateProgress } from "../updater/updater";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
@@ -33,7 +35,7 @@ import {
   getLayoutsForProfileType,
 } from "../pdf/layouts";
 import { isValidAbaRouting } from "../utils/abaChecksum";
-import { formatUsPhone, validateUsPhone } from "../utils/formatters";
+import { formatEin, formatUsPhone, validateEin, validateUsPhone } from "../utils/formatters";
 import { maskApiKey } from "../utils/masking";
 import {
   describeStoredImage,
@@ -109,6 +111,7 @@ interface ProfileFormState {
   id: number | null;
   type: PayerProfileType;
   name: string;
+  ein: string;
   address_line1: string;
   address_line2: string;
   city: string;
@@ -135,6 +138,7 @@ function emptyForm(type: PayerProfileType): ProfileFormState {
     id: null,
     type,
     name: "",
+    ein: "",
     address_line1: "",
     address_line2: "",
     city: "",
@@ -163,7 +167,8 @@ export function SettingsPage({
   onProfilesChanged,
 }: SettingsPageProps) {
   const { toast, confirm } = useFeedback();
-  const [activeTab, setActiveTab] = useState<"profiles" | "backup" | "integrations">("profiles");
+  const [activeTab, setActiveTab] = useState<"profiles" | "categories" | "backup" | "integrations">("profiles");
+  const [bankModalProfile, setBankModalProfile] = useState<PayerProfile | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const profileModalRef = useRef<HTMLFormElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
@@ -319,6 +324,7 @@ export function SettingsPage({
       id: profile.id,
       type: profile.type,
       name: profile.name,
+      ein: profile.ein ? formatEin(profile.ein) : "",
       address_line1: profile.address_line1,
       address_line2: profile.address_line2,
       city: profile.city,
@@ -466,6 +472,13 @@ export function SettingsPage({
       setError("Profile name is required.");
       return;
     }
+    if (form.type === "company" && form.ein.trim()) {
+      const einCheck = validateEin(form.ein);
+      if (!einCheck.valid) {
+        setError(einCheck.message ?? "Invalid EIN.");
+        return;
+      }
+    }
     if (!form.bank_name.trim()) {
       setError("Bank name is required.");
       return;
@@ -496,6 +509,7 @@ export function SettingsPage({
           {
             type: form.type,
             name: form.name,
+            ein: form.type === "company" ? form.ein : "",
             address_line1: form.address_line1,
             address_line2: form.address_line2,
             city: form.city,
@@ -525,6 +539,7 @@ export function SettingsPage({
       } else {
         await updatePayerProfile(db, form.id, {
           name: form.name,
+          ein: form.type === "company" ? form.ein : "",
           address_line1: form.address_line1,
           address_line2: form.address_line2,
           city: form.city,
@@ -734,6 +749,15 @@ export function SettingsPage({
           >
             Payer Profiles ({profiles.length})
           </button>
+          {activeProfile && (
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === "categories" ? "active" : ""}`}
+              onClick={() => setActiveTab("categories")}
+            >
+              Categories
+            </button>
+          )}
           <button
             type="button"
             className={`tab-btn ${activeTab === "backup" ? "active" : ""}`}
@@ -811,6 +835,13 @@ export function SettingsPage({
                             <button
                               type="button"
                               className="btn btn-sm"
+                              onClick={() => setBankModalProfile(p)}
+                            >
+                              Banks
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
                               onClick={() => void loadProfileIntoForm(p, true)}
                             >
                               Edit
@@ -831,6 +862,8 @@ export function SettingsPage({
               </div>
             )}
           </>
+        ) : activeTab === "categories" && activeProfile ? (
+          <ExpenseCategoriesPanel activeProfile={activeProfile} />
         ) : activeTab === "backup" ? (
           <div>
             <p className="muted">
@@ -1607,6 +1640,30 @@ export function SettingsPage({
                     <small className="text-error">{phoneStatus.message}</small>
                   )}
                 </label>
+
+                {form.type === "company" && (() => {
+                  const einStatus = form.ein.trim() ? validateEin(form.ein) : null;
+                  return (
+                    <label className="field col-5">
+                      <span>Employer EIN (Optional)</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={form.ein}
+                        onChange={(e) =>
+                          setForm({ ...form, ein: formatEin(e.target.value) })
+                        }
+                        placeholder="12-3456789"
+                      />
+                      {einStatus && (
+                        <small className={einStatus.valid ? "text-ok" : "text-error"}>
+                          {einStatus.message}
+                        </small>
+                      )}
+                    </label>
+                  );
+                })()}
               </div>
 
               <hr className="divider" />
@@ -2052,6 +2109,19 @@ export function SettingsPage({
           fileName={`calibration-${form.default_layout}.pdf`}
           pdfBytes={calibrationPdf}
           onClose={() => setCalibrationPdf(null)}
+        />
+      )}
+
+      {bankModalProfile && (
+        <BankAccountsModal
+          profile={bankModalProfile}
+          onChanged={async () => {
+            await onProfilesChanged(bankModalProfile.id);
+            if (activeProfile?.id === bankModalProfile.id) {
+              await loadProfileIntoForm(bankModalProfile, false);
+            }
+          }}
+          onClose={() => setBankModalProfile(null)}
         />
       )}
     </div>

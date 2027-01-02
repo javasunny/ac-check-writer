@@ -1,5 +1,7 @@
+import { seedExpenseCategoriesForProfile } from "./categories";
 import type { SqlExecutor } from "./seedDefaults";
 import { seedCompanyProfileDefaults } from "./seedDefaults";
+import { withTransaction } from "./transactions";
 import type { BankAccount, LayoutKey, PayerProfile, PayerProfileType } from "./types";
 
 export interface SqlDb extends SqlExecutor {
@@ -9,6 +11,7 @@ export interface SqlDb extends SqlExecutor {
 export interface ProfileInput {
   type: PayerProfileType;
   name: string;
+  ein?: string;
   address_line1: string;
   address_line2: string;
   city: string;
@@ -46,13 +49,14 @@ export async function createPayerProfile(
 ): Promise<number> {
   const result = await db.execute(
     `INSERT INTO payer_profiles (
-      type, name, address_line1, address_line2, city, state, zip, phone,
+      type, name, ein, address_line1, address_line2, city, state, zip, phone,
       default_layout, offset_x_pt, offset_y_pt, signature_path,
       logo_path, void_after_days
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       profile.type,
       profile.name.trim(),
+      (profile.ein ?? "").trim(),
       profile.address_line1.trim(),
       profile.address_line2.trim(),
       profile.city.trim(),
@@ -74,6 +78,7 @@ export async function createPayerProfile(
   }
 
   await createBankAccount(db, profileId, { ...initialBank, is_default: 1 });
+  await seedExpenseCategoriesForProfile(db, profileId);
 
   if (profile.type === "company") {
     await seedCompanyProfileDefaults(db, profileId);
@@ -90,22 +95,24 @@ export async function updatePayerProfile(
   await db.execute(
     `UPDATE payer_profiles
      SET name = $1,
-         address_line1 = $2,
-         address_line2 = $3,
-         city = $4,
-         state = $5,
-         zip = $6,
-         phone = $7,
-         default_layout = $8,
-         offset_x_pt = $9,
-         offset_y_pt = $10,
-         signature_path = $11,
-         logo_path = $12,
-         void_after_days = $13,
+         ein = $2,
+         address_line1 = $3,
+         address_line2 = $4,
+         city = $5,
+         state = $6,
+         zip = $7,
+         phone = $8,
+         default_layout = $9,
+         offset_x_pt = $10,
+         offset_y_pt = $11,
+         signature_path = $12,
+         logo_path = $13,
+         void_after_days = $14,
          updated_at = datetime('now')
-     WHERE id = $14`,
+     WHERE id = $15`,
     [
       profile.name.trim(),
+      (profile.ein ?? "").trim(),
       profile.address_line1.trim(),
       profile.address_line2.trim(),
       profile.city.trim(),
@@ -185,6 +192,72 @@ export async function updateBankAccount(
       id,
     ]
   );
+}
+
+export async function setDefaultBankAccount(
+  db: SqlDb,
+  payerProfileId: number,
+  bankAccountId: number
+): Promise<void> {
+  await withTransaction(db, async () => {
+    await db.execute(
+      `UPDATE bank_accounts SET is_default = 0 WHERE payer_profile_id = $1`,
+      [payerProfileId]
+    );
+    await db.execute(
+      `UPDATE bank_accounts SET is_default = 1 WHERE id = $1 AND payer_profile_id = $2`,
+      [bankAccountId, payerProfileId]
+    );
+  });
+}
+
+export async function deleteBankAccount(db: SqlDb, id: number): Promise<void> {
+  const rows = await db.select<BankAccount[]>(
+    `SELECT * FROM bank_accounts WHERE id = $1`,
+    [id]
+  );
+  const target = rows[0];
+  if (!target) {
+    throw new Error("Bank account not found.");
+  }
+
+  const allBanks = await listBankAccounts(db, target.payer_profile_id);
+  if (allBanks.length <= 1) {
+    throw new Error("Cannot delete the only bank account for this profile.");
+  }
+
+  const checkRefs = await db.select<{ cnt: number }[]>(
+    `SELECT COUNT(*) AS cnt FROM checks WHERE bank_account_id = $1`,
+    [id]
+  );
+  if (Number(checkRefs[0]?.cnt ?? 0) > 0) {
+    throw new Error(
+      "This bank account has existing checks and cannot be deleted. Add another account and set it as default instead."
+    );
+  }
+
+  const runRefs = await db.select<{ cnt: number }[]>(
+    `SELECT COUNT(*) AS cnt FROM pay_runs WHERE bank_account_id = $1`,
+    [id]
+  );
+  if (Number(runRefs[0]?.cnt ?? 0) > 0) {
+    throw new Error(
+      "This bank account is referenced by payroll runs and cannot be deleted."
+    );
+  }
+
+  await withTransaction(db, async () => {
+    await db.execute(`DELETE FROM bank_accounts WHERE id = $1`, [id]);
+    if (target.is_default === 1) {
+      const replacement = allBanks.find((b) => b.id !== id);
+      if (replacement) {
+        await db.execute(
+          `UPDATE bank_accounts SET is_default = 1 WHERE id = $1`,
+          [replacement.id]
+        );
+      }
+    }
+  });
 }
 
 export async function advanceNextCheckNumber(

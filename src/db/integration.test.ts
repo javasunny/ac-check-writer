@@ -5,6 +5,12 @@ import { computePaycheck } from "../payroll/computePaycheck";
 import { parseChecksCsv } from "../utils/csvImport";
 import { createMemorySqliteDb } from "./browserSqlite";
 import {
+  createExpenseCategory,
+  listExpenseCategories,
+  renameExpenseCategory,
+  toggleExpenseCategoryActive,
+} from "./categories";
+import {
   createRegularCheck,
   findDuplicateCheckNumbers,
   hasDuplicateCheckNumber,
@@ -21,11 +27,15 @@ import {
 import { ALL_MIGRATIONS_SQL, MIGRATIONS } from "./migrations";
 import { createPayee, listPayees } from "./payees";
 import {
+  deletePayrollDraft,
   finalizePayRun,
   getEmployeeYtdSummary,
   getLastEmployeeHoursMap,
   getPayrollCheckRenderData,
+  getPayRunDetails,
   listPaycheckTimecards,
+  loadPayrollDraft,
+  savePayrollDraft,
 } from "./payroll";
 import {
   listDeductionTypes,
@@ -36,12 +46,15 @@ import {
 import {
   createBankAccount,
   createPayerProfile,
+  deleteBankAccount,
   listBankAccounts,
+  setDefaultBankAccount,
 } from "./profiles";
 import {
   listChecks,
   setCheckCleared,
   setChecksClearedBatch,
+  updateCheckMetadata,
   voidCheck,
 } from "./register";
 import {
@@ -49,6 +62,7 @@ import {
   getCpaMonthlySummaryReport,
   getQuarterlyTaxSummaryReport,
 } from "./reports";
+import { buildCheckRenderSnapshot, parseCheckRenderSnapshot } from "./snapshots";
 
 const backfillRateHistorySql =
   MIGRATIONS.find((m) => m.fileName.includes("backfill_employee_rate_history"))?.sql ?? "";
@@ -784,5 +798,216 @@ describe("end-to-end SQLite integration", () => {
     expect(clonedTimecards[0].work_date).toBe("2026-10-05");
     expect(clonedTimecards[0].worked_minutes).toBe(480);
     expect(clonedTimecards[0].notes).toBe("Front desk");
+  });
+
+  it("supports Phase 2 custom categories, multi-bank guards, snapshots, drafts, pay run details, and metadata edits", async () => {
+    const db = await createMemorySqliteDb({ initialSql, wasmBinary });
+
+    const profileId = await createPayerProfile(
+      db,
+      {
+        type: "company",
+        name: "Phase Two LLC",
+        ein: "12-3456789",
+        address_line1: "200 Main St",
+        address_line2: "",
+        city: "Chicago",
+        state: "IL",
+        zip: "60601",
+        phone: "312-555-0199",
+        default_layout: "check-top",
+        offset_x_pt: 0,
+        offset_y_pt: 0,
+        signature_path: null,
+      },
+      {
+        bank_name: "Primary Bank",
+        bank_address: "Chicago, IL",
+        routing_number: "021000021",
+        account_number: "1000200030",
+        next_check_number: 1001,
+      }
+    );
+
+    const banks0 = await listBankAccounts(db, profileId);
+    const primaryBank = banks0[0];
+    const secondaryBankId = await createBankAccount(db, profileId, {
+      bank_name: "Secondary Bank",
+      bank_address: "Chicago, IL",
+      routing_number: "021000021",
+      account_number: "4000500060",
+      next_check_number: 5001,
+    });
+    const unusedBankId = await createBankAccount(db, profileId, {
+      bank_name: "Unused Bank",
+      bank_address: "",
+      routing_number: "021000021",
+      account_number: "7000800090",
+      next_check_number: 9001,
+    });
+
+    await setDefaultBankAccount(db, profileId, secondaryBankId);
+    expect((await listBankAccounts(db, profileId))[0].id).toBe(secondaryBankId);
+
+    // Custom expense category lifecycle: create -> assign -> rename (cascading) -> archive
+    const fuelCatId = await createExpenseCategory(db, profileId, "Fuel");
+    const profileRow = (await db.select<{ ein: string; type: "company"; name: string; address_line1: string; address_line2: string; city: string; state: string; zip: string; phone: string; void_after_days: number }[]>(
+      `SELECT ein, type, name, address_line1, address_line2, city, state, zip, phone, void_after_days FROM payer_profiles WHERE id = $1`,
+      [profileId]
+    ))[0];
+    expect(profileRow.ein).toBe("12-3456789");
+
+    const payeeId = await createPayee(db, profileId, {
+      name: "Fleet Station",
+      address_line1: "1 Gas Way",
+      address_line2: "",
+      city: "Chicago",
+      state: "IL",
+      zip: "60602",
+      default_memo: "Diesel",
+      default_category: "Fuel",
+    });
+
+    const snapshotJson = buildCheckRenderSnapshot({
+      payer: { ...profileRow, id: profileId, default_layout: "check-top", offset_x_pt: 0, offset_y_pt: 0, signature_path: null, logo_path: null, created_at: "", updated_at: "" },
+      bank: primaryBank,
+      payeeAddressLines: ["1 Gas Way", "Chicago, IL 60602"],
+    });
+    const checkId = await createRegularCheck(db, {
+      payer_profile_id: profileId,
+      bank_account_id: primaryBank.id,
+      check_number: "1001",
+      check_date: "2026-11-01",
+      payee_name: "Fleet Station",
+      payee_id: payeeId,
+      amount_cents: 15000,
+      memo: "Truck fill",
+      category: "Fuel",
+      print_mode: "blank",
+      layout_key: "check-top",
+      render_snapshot_json: snapshotJson,
+    });
+
+    // Referenced primary bank cannot be deleted; unused bank can
+    await expect(deleteBankAccount(db, primaryBank.id)).rejects.toThrow(/existing checks/i);
+    await deleteBankAccount(db, unusedBankId);
+
+    // Rename category cascading to check & payee
+    await renameExpenseCategory(db, fuelCatId, "Fuel & Fleet", true);
+    const updatedCheck = (await listChecks(db, { payerProfileId: profileId, category: "Fuel & Fleet" }))[0];
+    expect(updatedCheck.id).toBe(checkId);
+    const parsedSnap = parseCheckRenderSnapshot(updatedCheck.render_snapshot_json);
+    expect(parsedSnap?.payer.ein).toBe("12-3456789");
+    expect(parsedSnap?.payeeAddressLines).toEqual(["1 Gas Way", "Chicago, IL 60602"]);
+    expect((await listPayees(db, profileId))[0].default_category).toBe("Fuel & Fleet");
+
+    // Archive hides from active list
+    await toggleExpenseCategoryActive(db, fuelCatId, false);
+    const activeCats = await listExpenseCategories(db, profileId, false);
+    expect(activeCats.some((c) => c.name === "Fuel & Fleet")).toBe(false);
+
+    // Post-issue metadata update without voiding
+    await updateCheckMetadata(db, checkId, { category: "Supplies", memo: "Updated memo" });
+    const afterMeta = (await listChecks(db, { payerProfileId: profileId, category: "Supplies" }))[0];
+    expect(afterMeta.memo).toBe("Updated memo");
+
+    // CSV import with optional category column creates custom category automatically
+    const parsedCsv = parseChecksCsv(
+      "check_number,check_date,payee_name,amount,memo,category\n1002,2026-11-02,Office Depot,45.50,Paper,Office Ops\n"
+    );
+    await importChecksFromCsvRows(db, {
+      payerProfileId: profileId,
+      bankAccountId: primaryBank.id,
+      layoutKey: "check-top",
+      rows: parsedCsv.rows,
+      skipDuplicates: true,
+      extractPayees: false,
+      updateNextCheckNumber: true,
+    });
+    const importedCheck = (await listChecks(db, { payerProfileId: profileId, category: "Office Ops" }))[0];
+    expect(importedCheck.check_number).toBe("1002");
+    expect((await listExpenseCategories(db, profileId, false)).some((c) => c.name === "Office Ops")).toBe(true);
+
+    // Payroll draft save/load/delete + pay run details
+    await savePayrollDraft(db, profileId, JSON.stringify({ step: 3 }));
+    expect((await loadPayrollDraft(db, profileId))?.draft_json).toContain('"step":3');
+    await deletePayrollDraft(db, profileId);
+    expect(await loadPayrollDraft(db, profileId)).toBeNull();
+
+    // Void + reprint preserves render_snapshot_json
+    const voidRes = await voidCheck(db, {
+      checkId,
+      reason: "Damaged",
+      reprintWithCheckNumber: "1003",
+    });
+    const reprinted = (await listChecks(db, { payerProfileId: profileId })).find(
+      (c) => c.id === voidRes.reprintedCheckId
+    )!;
+    expect(parseCheckRenderSnapshot(reprinted.render_snapshot_json)?.payer.ein).toBe("12-3456789");
+
+    // Pay run details returns linked paychecks and timecards
+    const empId = await createEmployee(db, profileId, {
+      first_name: "Sam",
+      last_name: "Lee",
+      address_line1: "",
+      address_line2: "",
+      city: "Chicago",
+      state: "IL",
+      zip: "60601",
+      ssn: "123-45-6789",
+      pay_frequency: "weekly",
+      pay_type: "hourly",
+      hourly_rate_cents: 2500,
+      annual_salary_cents: 0,
+      overtime_multiplier_bp: 15000,
+      is_active: 1,
+    });
+    const earns = await listEarningTypes(db, profileId);
+    const runRes = await finalizePayRun(db, {
+      payerProfileId: profileId,
+      bankAccountId: secondaryBankId,
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-07",
+      payDate: "2026-11-13",
+      layoutKey: "check-top",
+      printMode: "blank",
+      renderSnapshotJson: snapshotJson,
+      items: [
+        {
+          employeeId: empId,
+          employeeName: "Sam Lee",
+          checkNumber: "5001",
+          memo: "Week 1",
+          computed: computePaycheck({
+            payType: "hourly",
+            payFrequency: "weekly",
+            hourlyRateCents: 2500,
+            annualSalaryCents: 0,
+            overtimeMultiplierBp: 15000,
+            regularHoursHundredths: 4000,
+            overtimeHoursHundredths: 0,
+            regularEarningTypeId: earns.find((e) => e.code === "REGULAR")!.id,
+            overtimeEarningTypeId: earns.find((e) => e.code === "OVERTIME")!.id,
+            extraEarnings: [],
+            deductions: [],
+          }),
+          timecards: [
+            {
+              work_date: "2026-11-02",
+              time_in: "8:00 AM",
+              time_out: "4:30 PM",
+              deduct_lunch: 1,
+              lunch_minutes: 30,
+              worked_minutes: 480,
+              notes: "Shift A",
+            },
+          ],
+        },
+      ],
+    });
+    const details = await getPayRunDetails(db, runRes.payRunId);
+    expect(details?.paychecks).toHaveLength(1);
+    expect(details?.paychecks[0].timecards).toHaveLength(1);
+    expect(details?.paychecks[0].renderData?.computed.grossCents).toBe(100000);
   });
 });

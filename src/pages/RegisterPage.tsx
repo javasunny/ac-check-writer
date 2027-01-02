@@ -5,6 +5,7 @@ import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
 import { RowActionMenu, type RowActionItem } from "../components/RowActionMenu";
+import { listExpenseCategories } from "../db/categories";
 import { getDb } from "../db/client";
 import type { ImportChecksSummary } from "../db/csvImportDb";
 import { listPayees } from "../db/payees";
@@ -14,8 +15,10 @@ import {
   listChecks,
   setCheckCleared,
   setChecksClearedBatch,
+  updateCheckMetadata,
   voidCheck,
 } from "../db/register";
+import { parseCheckRenderSnapshot } from "../db/snapshots";
 import type {
   BankAccount,
   CheckRecord,
@@ -59,7 +62,10 @@ export function RegisterPage({
   const [checks, setChecks] = useState<CheckRecord[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [payees, setPayees] = useState<Payee[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
 
+  const [bankFilter, setBankFilter] = useState<number | "all">("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<CheckStatus | "all">("all");
   const [typeFilter, setTypeFilter] = useState<CheckType | "all">("all");
   const [startDate, setStartDate] = useState("");
@@ -82,6 +88,9 @@ export function RegisterPage({
   const voidModalRef = useRef<HTMLDivElement>(null);
   const [detailCheck, setDetailCheck] = useState<CheckRecord | null>(null);
   const [detailPayroll, setDetailPayroll] = useState<PayrollCheckRenderItem | null>(null);
+  const [detailCategoryDraft, setDetailCategoryDraft] = useState("");
+  const [detailMemoDraft, setDetailMemoDraft] = useState("");
+  const [savingDetailMeta, setSavingDetailMeta] = useState(false);
 
   const [pdfPreview, setPdfPreview] = useState<{
     title: string;
@@ -97,6 +106,8 @@ export function RegisterPage({
 
   async function openCheckDetail(check: CheckRecord) {
     setDetailCheck(check);
+    setDetailCategoryDraft(check.category ?? "");
+    setDetailMemoDraft(check.memo ?? "");
     setDetailPayroll(null);
     if (check.check_type === "payroll" && check.paycheck_id !== null) {
       try {
@@ -109,11 +120,36 @@ export function RegisterPage({
     }
   }
 
+  async function handleSaveDetailMetadata() {
+    if (!detailCheck) return;
+    setSavingDetailMeta(true);
+    try {
+      const db = await getDb();
+      await updateCheckMetadata(db, detailCheck.id, {
+        category: detailCategoryDraft,
+        memo: detailMemoDraft,
+      });
+      setDetailCheck({
+        ...detailCheck,
+        category: detailCategoryDraft.trim(),
+        memo: detailMemoDraft.trim(),
+      });
+      await reload();
+      toast.success(`Updated details for check #${detailCheck.check_number}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingDetailMeta(false);
+    }
+  }
+
   async function reload() {
     const db = await getDb();
-    const [rows, banks, payeeRows] = await Promise.all([
+    const [rows, banks, payeeRows, catRows] = await Promise.all([
       listChecks(db, {
         payerProfileId: activeProfile.id,
+        bankAccountId: bankFilter,
+        category: categoryFilter,
         status: statusFilter,
         checkType: typeFilter,
         startDate,
@@ -122,22 +158,26 @@ export function RegisterPage({
       }),
       listBankAccounts(db, activeProfile.id),
       listPayees(db, activeProfile.id),
+      listExpenseCategories(db, activeProfile.id, false),
     ]);
     setChecks(rows);
     setBankAccounts(banks);
     setPayees(payeeRows);
+    setCategories(catRows.map((c) => c.name));
   }
 
   useEffect(() => {
     setSelectedIds(new Set());
     setDetailCheck(null);
     setDetailPayroll(null);
+    setBankFilter("all");
+    setCategoryFilter("all");
     setPage(1);
   }, [activeProfile.id]);
 
   useEffect(() => {
     setPage(1);
-  }, [statusFilter, typeFilter, startDate, endDate, search]);
+  }, [bankFilter, categoryFilter, statusFilter, typeFilter, startDate, endDate, search]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -153,7 +193,7 @@ export function RegisterPage({
 
   useEffect(() => {
     void reload();
-  }, [activeProfile.id, statusFilter, typeFilter, startDate, endDate, search]);
+  }, [activeProfile.id, bankFilter, categoryFilter, statusFilter, typeFilter, startDate, endDate, search]);
 
   const sortedChecks = useMemo(() => {
     const copy = [...checks];
@@ -255,6 +295,7 @@ export function RegisterPage({
     return {
       type: activeProfile.type,
       name: activeProfile.name,
+      ein: activeProfile.ein || "",
       addressLine1: activeProfile.address_line1,
       addressLine2: activeProfile.address_line2,
       cityStateZip,
@@ -290,7 +331,8 @@ export function RegisterPage({
         last?.kind === "regular" &&
         last.checks[0].bank_account_id === c.bank_account_id &&
         last.checks[0].layout_key === c.layout_key &&
-        last.checks[0].print_mode === c.print_mode
+        last.checks[0].print_mode === c.print_mode &&
+        (last.checks[0].render_snapshot_json ?? null) === (c.render_snapshot_json ?? null)
       ) {
         last.checks.push(c);
       } else {
@@ -301,9 +343,22 @@ export function RegisterPage({
     const renderSegment = async (seg: Segment): Promise<Uint8Array> => {
       if (seg.kind === "payroll") {
         const c = seg.check;
-        const bank =
+        const snap = parseCheckRenderSnapshot(c.render_snapshot_json);
+        const liveBank =
           bankAccounts.find((b) => b.id === c.bank_account_id) ?? bankAccounts[0];
-        if (!bank) throw new Error("No bank account found for selected check.");
+        const segPayer = snap ? { ...snap.payer, type: "company" as const } : { ...payer, type: "company" as const };
+        const segBank = snap
+          ? snap.bank
+          : liveBank
+            ? {
+                bankName: liveBank.bank_name,
+                bankAddress: liveBank.bank_address,
+                routingNumber: liveBank.routing_number,
+                fractionalNumber: liveBank.fractional_number,
+                accountNumber: liveBank.account_number,
+              }
+            : null;
+        if (!segBank) throw new Error("No bank account found for selected check.");
         const item = await getPayrollCheckRenderData(db, c.paycheck_id!);
         if (item) {
           return renderPayrollChecksPdf({
@@ -311,14 +366,8 @@ export function RegisterPage({
             printMode: c.print_mode,
             offsetXPt: activeProfile.offset_x_pt,
             offsetYPt: activeProfile.offset_y_pt,
-            payer: { ...payer, type: "company" },
-            bank: {
-              bankName: bank.bank_name,
-              bankAddress: bank.bank_address,
-              routingNumber: bank.routing_number,
-              fractionalNumber: bank.fractional_number,
-              accountNumber: bank.account_number,
-            },
+            payer: segPayer,
+            bank: segBank,
             items: [
               {
                 ...item,
@@ -340,14 +389,8 @@ export function RegisterPage({
           printMode: c.print_mode,
           offsetXPt: activeProfile.offset_x_pt,
           offsetYPt: activeProfile.offset_y_pt,
-          payer,
-          bank: {
-            bankName: bank.bank_name,
-            bankAddress: bank.bank_address,
-            routingNumber: bank.routing_number,
-            fractionalNumber: bank.fractional_number,
-            accountNumber: bank.account_number,
-          },
+          payer: snap ? snap.payer : payer,
+          bank: segBank,
           checks: [
             {
               checkNumber: c.check_number,
@@ -367,31 +410,41 @@ export function RegisterPage({
       }
 
       const first = seg.checks[0];
-      const bank =
+      const firstSnap = parseCheckRenderSnapshot(first.render_snapshot_json);
+      const liveBank =
         bankAccounts.find((b) => b.id === first.bank_account_id) ?? bankAccounts[0];
-      if (!bank) throw new Error("No bank account found for selected check(s).");
+      const segPayer = firstSnap ? firstSnap.payer : payer;
+      const segBank = firstSnap
+        ? firstSnap.bank
+        : liveBank
+          ? {
+              bankName: liveBank.bank_name,
+              bankAddress: liveBank.bank_address,
+              routingNumber: liveBank.routing_number,
+              fractionalNumber: liveBank.fractional_number,
+              accountNumber: liveBank.account_number,
+            }
+          : null;
+      if (!segBank) throw new Error("No bank account found for selected check(s).");
       return renderChecksPdf({
         layoutKey: first.layout_key,
         printMode: first.print_mode,
         offsetXPt: activeProfile.offset_x_pt,
         offsetYPt: activeProfile.offset_y_pt,
-        payer,
-        bank: {
-          bankName: bank.bank_name,
-          bankAddress: bank.bank_address,
-          routingNumber: bank.routing_number,
-          fractionalNumber: bank.fractional_number,
-          accountNumber: bank.account_number,
-        },
-        checks: seg.checks.map((c) => ({
-          checkNumber: c.check_number,
-          checkDate: c.check_date,
-          payeeName: c.payee_name,
-          payeeAddressLines: getPayeeAddress(c.payee_id),
-          amountCents: c.amount_cents,
-          memo: c.memo,
-          isVoided: c.status === "voided",
-        })),
+        payer: segPayer,
+        bank: segBank,
+        checks: seg.checks.map((c) => {
+          const snap = parseCheckRenderSnapshot(c.render_snapshot_json);
+          return {
+            checkNumber: c.check_number,
+            checkDate: c.check_date,
+            payeeName: c.payee_name,
+            payeeAddressLines: snap?.payeeAddressLines ?? getPayeeAddress(c.payee_id),
+            amountCents: c.amount_cents,
+            memo: c.memo,
+            isVoided: c.status === "voided",
+          };
+        }),
         micrFontBytes: first.print_mode === "blank" ? micrFontBytes : undefined,
         signatureImageBytes: sig?.bytes,
         signatureImageMime: sig?.mime,
@@ -539,6 +592,12 @@ export function RegisterPage({
   const totalNonVoidedCents = checks
     .filter((c) => c.status !== "voided")
     .reduce((sum, c) => sum + c.amount_cents, 0);
+  const totalClearedCents = checks
+    .filter((c) => c.status === "cleared")
+    .reduce((sum, c) => sum + c.amount_cents, 0);
+  const totalOutstandingCents = checks
+    .filter((c) => c.status === "printed")
+    .reduce((sum, c) => sum + c.amount_cents, 0);
 
   return (
     <div className="page-stack">
@@ -563,6 +622,18 @@ export function RegisterPage({
 
         {error && <div className="banner banner-error">{error}</div>}
 
+        <div className="totals-strip" style={{ marginBottom: 12 }}>
+          <span>
+            Active Total: <strong className="mono-num">{formatCurrency(totalNonVoidedCents)}</strong>
+          </span>
+          <span>
+            Cleared: <strong className="mono-num text-ok">{formatCurrency(totalClearedCents)}</strong>
+          </span>
+          <span>
+            Outstanding (Printed): <strong className="mono-num">{formatCurrency(totalOutstandingCents)}</strong>
+          </span>
+        </div>
+
         <div className="filter-bar">
           <input
             type="search"
@@ -571,6 +642,37 @@ export function RegisterPage({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {bankAccounts.length > 1 && (
+            <select
+              aria-label="Filter by bank account"
+              value={bankFilter === "all" ? "all" : String(bankFilter)}
+              onChange={(e) =>
+                setBankFilter(
+                  e.target.value === "all" ? "all" : Number(e.target.value)
+                )
+              }
+            >
+              <option value="all">All Banks</option>
+              {bankAccounts.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.bank_name} ({maskAccountNumber(b.account_number)})
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            aria-label="Filter by category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+          >
+            <option value="all">All Categories</option>
+            <option value="__uncategorized__">Uncategorized</option>
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as CheckStatus | "all")}
@@ -1004,12 +1106,51 @@ export function RegisterPage({
                     </span>
                   </div>
                   <div className="detail-item full">
-                    <span className="detail-label">Memo</span>
-                    <span className="detail-value">{detailCheck.memo || "—"}</span>
+                    <label className="field" style={{ margin: 0 }}>
+                      <span className="detail-label">Category</span>
+                      <select
+                        value={detailCategoryDraft}
+                        onChange={(e) => setDetailCategoryDraft(e.target.value)}
+                      >
+                        <option value="">Uncategorized</option>
+                        {categories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                        {detailCategoryDraft &&
+                          !categories.includes(detailCategoryDraft) && (
+                            <option value={detailCategoryDraft}>
+                              {detailCategoryDraft} (Archived)
+                            </option>
+                          )}
+                      </select>
+                    </label>
                   </div>
-                  <div className="detail-item">
-                    <span className="detail-label">Category</span>
-                    <span className="detail-value">{detailCheck.category || "Uncategorized"}</span>
+                  <div className="detail-item full">
+                    <label className="field" style={{ margin: 0 }}>
+                      <span className="detail-label">Memo</span>
+                      <div className="input-with-btn">
+                        <input
+                          type="text"
+                          value={detailMemoDraft}
+                          onChange={(e) => setDetailMemoDraft(e.target.value)}
+                          placeholder="Add memo or reference"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={
+                            savingDetailMeta ||
+                            (detailCategoryDraft.trim() === (detailCheck.category ?? "").trim() &&
+                              detailMemoDraft.trim() === (detailCheck.memo ?? "").trim())
+                          }
+                          onClick={() => void handleSaveDetailMetadata()}
+                        >
+                          {savingDetailMeta ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    </label>
                   </div>
                   <div className="detail-item full">
                     <span className="detail-label">Bank Account</span>

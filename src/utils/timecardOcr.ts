@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listSettings, setSetting } from "../db/backup";
+import { isTauriRuntime } from "../db/client";
 import type { SqlDb } from "../db/profiles";
 import { parseTimeToMinutes, formatMinutesToTime } from "../payroll/timecard";
 
@@ -187,6 +189,21 @@ export async function recognizeTimecardImage(params: {
 
   const prompt = buildOcrPrompt(periodStart, periodEnd, periodDates);
   const { mime, base64 } = parseDataUrl(imageDataUrl);
+
+  if (isTauriRuntime()) {
+    const rawText = await invoke<string>("run_timecard_ocr", {
+      input: {
+        provider: config.provider,
+        apiKey: config.apiKey.trim(),
+        model: config.model.trim(),
+        baseUrl: config.baseUrl.trim(),
+        prompt,
+        imageMime: mime,
+        imageBase64: base64,
+      },
+    });
+    return parseOcrResponseJson(rawText, periodDates);
+  }
 
   if (config.provider === "gemini") {
     const model = config.model.trim() || DEFAULT_GEMINI_MODEL;

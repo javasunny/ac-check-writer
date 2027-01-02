@@ -14,6 +14,7 @@ export interface CreateRegularCheckInput {
   category?: string;
   print_mode: PrintMode;
   layout_key: LayoutKey;
+  render_snapshot_json?: string | null;
 }
 
 export async function hasDuplicateCheckNumber(
@@ -56,8 +57,8 @@ export async function createRegularCheck(
     `INSERT INTO checks (
       payer_profile_id, bank_account_id, check_number, check_date,
       payee_name, payee_id, amount_cents, amount_words, memo, category,
-      check_type, paycheck_id, print_mode, layout_key, status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'regular', NULL, $11, $12, 'printed')`,
+      check_type, paycheck_id, print_mode, layout_key, status, render_snapshot_json
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'regular', NULL, $11, $12, 'printed', $13)`,
     [
       input.payer_profile_id,
       input.bank_account_id,
@@ -71,6 +72,7 @@ export async function createRegularCheck(
       (input.category ?? "").trim(),
       input.print_mode,
       input.layout_key,
+      input.render_snapshot_json ?? null,
     ]
   );
 

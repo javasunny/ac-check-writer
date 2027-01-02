@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DatePickerInput } from "../components/DatePickerInput";
 import { useFeedback } from "../components/FeedbackProvider";
+import { PayRunDetailModal } from "../components/PayRunDetailModal";
 import { PdfPreviewModal } from "../components/PdfPreviewModal";
 import { TimecardPanel } from "../components/TimecardPanel";
 import { getDb } from "../db/client";
@@ -11,17 +12,21 @@ import {
   listEmployees,
 } from "../db/employees";
 import {
+  deletePayrollDraft,
   finalizePayRun,
   getEmployeeYtdSummary,
   getLastEmployeeHoursMap,
   getSsWageBaseForYear,
   listPayRuns,
+  loadPayrollDraft,
+  savePayrollDraft,
   type EmployeeYtdSummary,
   type LastEmployeeHours,
   type PayRunSummary,
 } from "../db/payroll";
 import { listDeductionTypes, listEarningTypes } from "../db/payrollTemplates";
 import { listBankAccounts } from "../db/profiles";
+import { buildCheckRenderSnapshot } from "../db/snapshots";
 import type {
   BankAccount,
   CalcMode,
@@ -97,6 +102,10 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
   const [lastHoursMap, setLastHoursMap] = useState<Record<number, LastEmployeeHours>>({});
   const [ssWageBaseCents, setSsWageBaseCents] = useState(18_450_000);
   const [history, setHistory] = useState<PayRunSummary[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<string | null>(null);
+  const draftLoadedProfileRef = useRef<number | null>(null);
+  const latestDraftJsonRef = useRef<string | null>(null);
 
   const [pdfPreview, setPdfPreview] = useState<{
     title: string;
@@ -110,28 +119,91 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
   const companyLayouts = getLayoutsForProfileType("company");
   const taxYear = Number.parseInt(payDate.slice(0, 4), 10) || new Date().getFullYear();
 
-  async function loadInitial() {
+  async function loadInitial(ignoreSavedDraft = false) {
     const db = await getDb();
-    const [banks, earns, deds, emps, runs, ssBase, lastHours] = await Promise.all([
-      listBankAccounts(db, activeProfile.id),
-      listEarningTypes(db, activeProfile.id, false),
-      listDeductionTypes(db, activeProfile.id, false),
-      listEmployees(db, activeProfile.id, true),
-      listPayRuns(db, activeProfile.id),
-      getSsWageBaseForYear(db, taxYear),
-      getLastEmployeeHoursMap(db, activeProfile.id),
-    ]);
+    const [banks, earns, deds, emps, runs, ssBase, lastHours, savedDraft] =
+      await Promise.all([
+        listBankAccounts(db, activeProfile.id),
+        listEarningTypes(db, activeProfile.id, false),
+        listDeductionTypes(db, activeProfile.id, false),
+        listEmployees(db, activeProfile.id, true),
+        listPayRuns(db, activeProfile.id),
+        getSsWageBaseForYear(db, taxYear),
+        getLastEmployeeHoursMap(db, activeProfile.id),
+        ignoreSavedDraft ? Promise.resolve(null) : loadPayrollDraft(db, activeProfile.id),
+      ]);
 
     setBankAccounts(banks);
-    setSelectedBankId(banks[0]?.id ?? 0);
-    setStartingCheckNumber(String(banks[0]?.next_check_number ?? 1001));
     setEarningTypes(earns);
     setDeductionTypes(deds);
     setHistory(runs);
     setSsWageBaseCents(ssBase);
     setLastHoursMap(lastHours);
 
-    const periodDates = enumeratePeriodDates(periodStart, periodEnd);
+    type SavedDraftPayload = {
+      step?: 1 | 2 | 3 | 4;
+      selectedBankId?: number;
+      periodStart?: string;
+      periodEnd?: string;
+      payDate?: string;
+      startingCheckNumber?: string;
+      layoutKey?: LayoutKey;
+      printMode?: PrintMode;
+      items?: Array<{
+        employeeId: number;
+        selected: boolean;
+        regularHours: string;
+        overtimeHours: string;
+        bonusLabel: string;
+        bonusAmount: string;
+        memo: string;
+        deductions: PaycheckDraftDeduction[];
+        timecardDays: TimecardDayDraft[];
+      }>;
+    };
+
+    let parsedDraft: SavedDraftPayload | null = null;
+    if (savedDraft?.draft_json) {
+      try {
+        parsedDraft = JSON.parse(savedDraft.draft_json) as SavedDraftPayload;
+      } catch {
+        parsedDraft = null;
+      }
+    }
+
+    const activePeriodStart = parsedDraft?.periodStart || periodStart;
+    const activePeriodEnd = parsedDraft?.periodEnd || periodEnd;
+    const activePayDate = parsedDraft?.payDate || payDate;
+    const activeBank =
+      banks.find((b) => b.id === parsedDraft?.selectedBankId) ?? banks[0];
+
+    setSelectedBankId(activeBank?.id ?? 0);
+    setStartingCheckNumber(
+      parsedDraft?.startingCheckNumber || String(activeBank?.next_check_number ?? 1001)
+    );
+    if (parsedDraft) {
+      setPeriodStart(activePeriodStart);
+      setPeriodEnd(activePeriodEnd);
+      setPayDate(activePayDate);
+      if (parsedDraft.step && [1, 2, 3, 4].includes(parsedDraft.step)) {
+        setStep(parsedDraft.step);
+      }
+      if (parsedDraft.layoutKey && companyLayouts.some((l) => l.key === parsedDraft.layoutKey)) {
+        setLayoutKey(parsedDraft.layoutKey);
+      }
+      if (parsedDraft.printMode === "blank" || parsedDraft.printMode === "preprinted") {
+        setPrintMode(parsedDraft.printMode);
+      }
+      setRestoredDraftAt(savedDraft?.updated_at ?? null);
+    } else {
+      setRestoredDraftAt(null);
+    }
+
+    const draftItemByEmp = new Map(
+      (parsedDraft?.items ?? []).map((item) => [item.employeeId, item])
+    );
+
+    const periodDates = enumeratePeriodDates(activePeriodStart, activePeriodEnd);
     const built: PaycheckDraft[] = [];
     for (const emp of emps) {
       const [defaults, ytd] = await Promise.all([
@@ -181,20 +253,25 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
             ? "80"
             : "0"
           : "0";
+      const savedEmp = draftItemByEmp.get(emp.id);
       built.push({
         employee: emp,
-        selected: true,
-        regularHours: defaultRegular,
-        overtimeHours: "0",
-        bonusLabel: "Bonus",
-        bonusAmount: "0.00",
-        memo: "",
-        deductions: dedRows,
+        selected: savedEmp ? savedEmp.selected : true,
+        regularHours: savedEmp ? savedEmp.regularHours : defaultRegular,
+        overtimeHours: savedEmp ? savedEmp.overtimeHours : "0",
+        bonusLabel: savedEmp ? savedEmp.bonusLabel : "Bonus",
+        bonusAmount: savedEmp ? savedEmp.bonusAmount : "0.00",
+        memo: savedEmp ? savedEmp.memo : "",
+        deductions: savedEmp?.deductions?.length ? savedEmp.deductions : dedRows,
         ytdBefore: ytd,
-        timecardDays: periodDates.map(createEmptyTimecardDay),
+        timecardDays:
+          savedEmp?.timecardDays?.length
+            ? savedEmp.timecardDays
+            : periodDates.map(createEmptyTimecardDay),
       });
     }
     setDrafts(built);
+    draftLoadedProfileRef.current = activeProfile.id;
   }
 
   useEffect(() => {
@@ -212,6 +289,10 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
   }, [periodStart, periodEnd]);
 
   useEffect(() => {
+    draftLoadedProfileRef.current = null;
+    latestDraftJsonRef.current = null;
+    setRestoredDraftAt(null);
+    setSelectedRunId(null);
     setLayoutKey(
       companyLayouts.some((l) => l.key === activeProfile.default_layout)
         ? activeProfile.default_layout
@@ -220,6 +301,97 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
     setStep(1);
     void loadInitial();
   }, [activeProfile.id]);
+
+  // Debounced auto-save of payroll wizard draft (only after initial load completes)
+  useEffect(() => {
+    if (draftLoadedProfileRef.current !== activeProfile.id) return;
+    const payload = {
+      step,
+      selectedBankId,
+      periodStart,
+      periodEnd,
+      payDate,
+      startingCheckNumber,
+      layoutKey,
+      printMode,
+      items: drafts.map((d) => ({
+        employeeId: d.employee.id,
+        selected: d.selected,
+        regularHours: d.regularHours,
+        overtimeHours: d.overtimeHours,
+        bonusLabel: d.bonusLabel,
+        bonusAmount: d.bonusAmount,
+        memo: d.memo,
+        deductions: d.deductions,
+        timecardDays: d.timecardDays,
+      })),
+    };
+    const serialized = JSON.stringify(payload);
+    latestDraftJsonRef.current = serialized;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const db = await getDb();
+          await savePayrollDraft(db, activeProfile.id, serialized);
+        } catch {
+          // Non-fatal draft auto-save error
+        }
+      })();
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeProfile.id,
+    step,
+    selectedBankId,
+    periodStart,
+    periodEnd,
+    payDate,
+    startingCheckNumber,
+    layoutKey,
+    printMode,
+    drafts,
+  ]);
+
+  // Flush pending draft on unmount
+  useEffect(() => {
+    const profileId = activeProfile.id;
+    return () => {
+      const pending = latestDraftJsonRef.current;
+      if (draftLoadedProfileRef.current === profileId && pending) {
+        void getDb()
+          .then((db) => savePayrollDraft(db, profileId, pending))
+          .catch(() => {});
+      }
+    };
+  }, [activeProfile.id]);
+
+  async function handleDiscardDraft() {
+    const ok = await confirm({
+      title: "Discard Saved Draft",
+      message:
+        "Clear the saved payroll draft and reset the wizard to a fresh pay run?",
+      confirmLabel: "Start Fresh",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const db = await getDb();
+      await deletePayrollDraft(db, activeProfile.id);
+      latestDraftJsonRef.current = null;
+      draftLoadedProfileRef.current = null;
+      setRestoredDraftAt(null);
+      setStep(1);
+      setPeriodStart(defaultDates.periodStart);
+      setPeriodEnd(defaultDates.periodEnd);
+      setPayDate(defaultDates.payDate);
+      await loadInitial(true);
+      toast.success("Started a fresh payroll draft.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const regularEarningId =
     earningTypes.find((e) => e.code === "REGULAR")?.id ?? null;
@@ -374,6 +546,10 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
           return;
         }
       }
+      const renderSnapshotJson = buildCheckRenderSnapshot({
+        payer: activeProfile,
+        bank,
+      });
       const result = await finalizePayRun(db, {
         payerProfileId: activeProfile.id,
         bankAccountId: bank.id,
@@ -382,8 +558,13 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         payDate,
         layoutKey,
         printMode,
+        renderSnapshotJson,
         items,
       });
+      await deletePayrollDraft(db, activeProfile.id);
+      latestDraftJsonRef.current = null;
+      draftLoadedProfileRef.current = null;
+      setRestoredDraftAt(null);
 
       const [micrFontBytes, sig, logo] = await Promise.all([
         printMode === "blank" ? loadMicrFontBytes() : Promise.resolve(undefined),
@@ -406,6 +587,7 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         payer: {
           type: "company",
           name: activeProfile.name,
+          ein: activeProfile.ein || "",
           addressLine1: activeProfile.address_line1,
           addressLine2: activeProfile.address_line2,
           cityStateZip,
@@ -445,7 +627,7 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
 
       toast.success(`Finalized Pay Run #${result.payRunId} with ${items.length} paycheck(s).`);
       setStep(1);
-      await loadInitial();
+      await loadInitial(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -483,6 +665,20 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
         </div>
 
         {error && <div className="banner banner-error">{error}</div>}
+        {restoredDraftAt && (
+          <div className="banner banner-ok" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span>
+              Draft auto-saved ({restoredDraftAt.slice(0, 16)} UTC). Your progress is safe across page switches.
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleDiscardDraft()}
+            >
+              Start Fresh
+            </button>
+          </div>
+        )}
 
         {step === 1 && (
           <div className="form-grid">
@@ -896,33 +1092,60 @@ export function PayrollPage({ activeProfile }: PayrollPageProps) {
       {history.length > 0 && (
         <div className="card">
           <h2>Recent Pay Runs</h2>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Run #</th>
-                <th>Period</th>
-                <th>Pay Date</th>
-                <th className="num-col">Checks</th>
-                <th className="num-col">Active Gross</th>
-                <th className="num-col">Active Net</th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.map((run) => (
-                <tr key={run.id}>
-                  <td className="mono-num">#{run.id}</td>
-                  <td className="mono-num">
-                    {run.period_start} – {run.period_end}
-                  </td>
-                  <td className="mono-num">{run.pay_date}</td>
-                  <td className="num-col">{run.paycheck_count}</td>
-                  <td className="num-col">{formatCurrency(run.total_gross_cents)}</td>
-                  <td className="num-col">{formatCurrency(run.total_net_cents)}</td>
+          <p className="muted small" style={{ marginBottom: 10 }}>
+            Click a pay run to inspect paychecks, view saved timecards, or reprint the batch.
+          </p>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Run #</th>
+                  <th>Period</th>
+                  <th>Pay Date</th>
+                  <th className="num-col">Checks</th>
+                  <th className="num-col">Active Gross</th>
+                  <th className="num-col">Active Net</th>
+                  <th>Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {history.map((run) => (
+                  <tr
+                    key={run.id}
+                    className="row-clickable"
+                    onClick={() => setSelectedRunId(run.id)}
+                  >
+                    <td className="mono-num">#{run.id}</td>
+                    <td className="mono-num">
+                      {run.period_start} – {run.period_end}
+                    </td>
+                    <td className="mono-num">{run.pay_date}</td>
+                    <td className="num-col">{run.paycheck_count}</td>
+                    <td className="num-col">{formatCurrency(run.total_gross_cents)}</td>
+                    <td className="num-col">{formatCurrency(run.total_net_cents)}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setSelectedRunId(run.id)}
+                      >
+                        Details
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
+      )}
+
+      {selectedRunId !== null && (
+        <PayRunDetailModal
+          payRunId={selectedRunId}
+          activeProfile={activeProfile}
+          onClose={() => setSelectedRunId(null)}
+        />
       )}
 
       {pdfPreview && (

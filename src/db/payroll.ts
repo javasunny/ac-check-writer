@@ -7,7 +7,7 @@ import type { PayrollCheckRenderItem } from "../pdf/payrollRenderer";
 import { amountToWords } from "../utils/amountToWords";
 import { advanceNextCheckNumber, type SqlDb } from "./profiles";
 import { withTransaction } from "./transactions";
-import type { CalcMode, LayoutKey, PayRun, Paycheck, PaycheckTimecard, PrintMode } from "./types";
+import type { BankAccount, CalcMode, CheckStatus, LayoutKey, PayRun, Paycheck, PaycheckTimecard, PayrollDraftRecord, PrintMode } from "./types";
 
 export interface YtdItemSummary {
   typeId: number | null;
@@ -112,7 +112,10 @@ export async function getEmployeeYtdSummary(
   const paycheckDeductions = await db.select<
     { deduction_type_id: number | null; deduction_code: string | null; label: string; amount_cents: number }[]
   >(
-    `SELECT pd.deduction_type_id, dt.code AS deduction_code, pd.label, pd.amount_cents
+    `SELECT pd.deduction_type_id,
+            COALESCE(NULLIF(pd.deduction_code, ''), dt.code) AS deduction_code,
+            pd.label,
+            pd.amount_cents
      FROM paycheck_deductions pd
      JOIN paychecks p ON p.id = pd.paycheck_id
      LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
@@ -236,7 +239,10 @@ export async function getEmployeeYtdSummaryAsOf(
   const paycheckDeductions = await db.select<
     { deduction_type_id: number | null; deduction_code: string | null; label: string; amount_cents: number }[]
   >(
-    `SELECT pd.deduction_type_id, dt.code AS deduction_code, pd.label, pd.amount_cents
+    `SELECT pd.deduction_type_id,
+            COALESCE(NULLIF(pd.deduction_code, ''), dt.code) AS deduction_code,
+            pd.label,
+            pd.amount_cents
      FROM paycheck_deductions pd
      JOIN paychecks p ON p.id = pd.paycheck_id
      LEFT JOIN deduction_types dt ON dt.id = pd.deduction_type_id
@@ -412,6 +418,7 @@ export interface FinalizePayRunItem {
   memo: string;
   computed: ComputedPaycheck;
   timecards?: FinalizePayRunTimecardInput[];
+  renderSnapshotJson?: string | null;
 }
 
 export interface FinalizePayRunInput {
@@ -422,6 +429,7 @@ export interface FinalizePayRunInput {
   payDate: string;
   layoutKey: LayoutKey;
   printMode: PrintMode;
+  renderSnapshotJson?: string | null;
   items: FinalizePayRunItem[];
 }
 
@@ -454,6 +462,12 @@ export async function finalizePayRun(
     );
     const originalNextCheckNumber = bankRows[0]?.next_check_number ?? null;
 
+    const dedTypes = await db.select<{ id: number; code: string }[]>(
+      `SELECT id, code FROM deduction_types WHERE payer_profile_id = $1`,
+      [input.payerProfileId]
+    );
+    const dedCodeById = new Map<number, string>(dedTypes.map((t) => [t.id, t.code]));
+
     let payRunId: number | null = null;
     const createdCheckIds: number[] = [];
 
@@ -476,12 +490,13 @@ export async function finalizePayRun(
 
       for (const item of input.items) {
         const words = amountToWords(item.computed.netCents);
+        const snapshotJson = item.renderSnapshotJson ?? input.renderSnapshotJson ?? null;
         const checkRes = await db.execute(
           `INSERT INTO checks (
             payer_profile_id, bank_account_id, check_number, check_date,
             payee_name, payee_id, amount_cents, amount_words, memo,
-            check_type, paycheck_id, print_mode, layout_key, status
-          ) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, 'payroll', NULL, $9, $10, 'printed')`,
+            check_type, paycheck_id, print_mode, layout_key, status, render_snapshot_json
+          ) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, 'payroll', NULL, $9, $10, 'printed', $11)`,
           [
             input.payerProfileId,
             input.bankAccountId,
@@ -493,6 +508,7 @@ export async function finalizePayRun(
             item.memo.trim(),
             input.printMode,
             input.layoutKey,
+            snapshotJson,
           ]
         );
         const checkId = Number(checkRes.lastInsertId);
@@ -541,13 +557,16 @@ export async function finalizePayRun(
         }
 
         for (const d of item.computed.deductions) {
+          const code =
+            d.deductionTypeId !== null ? dedCodeById.get(d.deductionTypeId) ?? "" : "";
           await db.execute(
             `INSERT INTO paycheck_deductions
-              (paycheck_id, deduction_type_id, label, calc_mode, rate_bp, amount_cents)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
+              (paycheck_id, deduction_type_id, deduction_code, label, calc_mode, rate_bp, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
             [
               paycheckId,
               d.deductionTypeId,
+              code,
               d.label,
               d.calcMode,
               d.rateBp,
@@ -671,6 +690,117 @@ export async function listPaycheckTimecards(
      ORDER BY work_date ASC, id ASC`,
     [paycheckId]
   );
+}
+
+export async function loadPayrollDraft(
+  db: SqlDb,
+  payerProfileId: number
+): Promise<PayrollDraftRecord | null> {
+  const rows = await db.select<PayrollDraftRecord[]>(
+    `SELECT * FROM payroll_drafts WHERE payer_profile_id = $1`,
+    [payerProfileId]
+  );
+  return rows[0] ?? null;
+}
+
+export async function savePayrollDraft(
+  db: SqlDb,
+  payerProfileId: number,
+  draftJson: string
+): Promise<void> {
+  await db.execute(
+    `INSERT INTO payroll_drafts (payer_profile_id, draft_json, updated_at)
+     VALUES ($1, $2, datetime('now'))
+     ON CONFLICT (payer_profile_id) DO UPDATE SET
+       draft_json = excluded.draft_json,
+       updated_at = datetime('now')`,
+    [payerProfileId, draftJson]
+  );
+}
+
+export async function deletePayrollDraft(
+  db: SqlDb,
+  payerProfileId: number
+): Promise<void> {
+  await db.execute(
+    `DELETE FROM payroll_drafts WHERE payer_profile_id = $1`,
+    [payerProfileId]
+  );
+}
+
+export interface PayRunDetailPaycheck extends Paycheck {
+  employee_name: string;
+  check_number: string | null;
+  check_status: CheckStatus | null;
+  layout_key: LayoutKey | null;
+  print_mode: PrintMode | null;
+  render_snapshot_json: string | null;
+  timecards: PaycheckTimecard[];
+  renderData: PayrollCheckRenderItem | null;
+}
+
+export interface PayRunDetails {
+  run: PayRun;
+  bank: BankAccount | null;
+  paychecks: PayRunDetailPaycheck[];
+}
+
+export async function getPayRunDetails(
+  db: SqlDb,
+  payRunId: number
+): Promise<PayRunDetails | null> {
+  const runRows = await db.select<PayRun[]>(
+    `SELECT * FROM pay_runs WHERE id = $1`,
+    [payRunId]
+  );
+  const run = runRows[0];
+  if (!run) return null;
+
+  const bankRows = await db.select<BankAccount[]>(
+    `SELECT * FROM bank_accounts WHERE id = $1`,
+    [run.bank_account_id]
+  );
+  const bank = bankRows[0] ?? null;
+
+  const pcRows = await db.select<
+    (Paycheck & {
+      employee_name: string;
+      check_number: string | null;
+      check_status: CheckStatus | null;
+      layout_key: LayoutKey | null;
+      print_mode: PrintMode | null;
+      render_snapshot_json: string | null;
+    })[]
+  >(
+    `SELECT p.*,
+            (e.first_name || ' ' || e.last_name) AS employee_name,
+            c.check_number AS check_number,
+            c.status AS check_status,
+            c.layout_key AS layout_key,
+            c.print_mode AS print_mode,
+            c.render_snapshot_json AS render_snapshot_json
+     FROM paychecks p
+     JOIN employees e ON e.id = p.employee_id
+     LEFT JOIN checks c ON c.id = p.check_id
+     WHERE p.pay_run_id = $1
+     ORDER BY p.id ASC`,
+    [payRunId]
+  );
+
+  const paychecks: PayRunDetailPaycheck[] = [];
+  for (const row of pcRows) {
+    const [timecards, renderData] = await Promise.all([
+      listPaycheckTimecards(db, row.id),
+      getPayrollCheckRenderData(db, row.id),
+    ]);
+    paychecks.push({
+      ...row,
+      timecards,
+      renderData,
+    });
+  }
+
+  return { run, bank, paychecks };
 }
 
 export interface LastEmployeeHours {
